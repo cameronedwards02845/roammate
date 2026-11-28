@@ -57,6 +57,9 @@ class RolePolicy:
         "transfer_admin":    {ADMIN},
         "remove_member":     {ADMIN},
         "leave":             {ADMIN, EDITOR, ATTENDEE},
+        # EXT-CAL-001, not in the design's matrix. Organizers only, because a
+        # planning event lands in every member's subscribed calendar.
+        "schedule_event":    {ADMIN, EDITOR},
     }
 
     @classmethod

@@ -466,7 +466,7 @@ fieldset.field {
   font-size: 0.9rem;
 }
 
-/* ---------- Notifications ---------- */
+/* ---------- Notifications and Calendar ---------- */
 
 .page.narrow {
   max-width: 720px;
@@ -504,11 +504,201 @@ fieldset.field {
 .notification-list .when {
   margin-top: 0.2rem;
   font-size: 0.8rem;
+.calendar-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.calendar-head h3 {
+  margin: 0;
+}
+
+.calendar-nav {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.calendar-month {
+  min-width: 9.5rem;
+  text-align: center;
+  font-weight: 600;
+}
+
+.calendar-grid {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+
+.calendar-grid th {
+  padding: 0.25rem 0;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.calendar-grid td {
+  height: 4.75rem;
+  padding: 0.2rem;
+  vertical-align: top;
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+
+.calendar-grid td.outside {
+  background: var(--paper);
+  color: var(--muted);
+}
+
+.calendar-grid td.today .day-number {
+  color: #fff;
+  background: var(--brand);
+  border-radius: 999px;
+}
+
+.day-number {
+  display: inline-block;
+  min-width: 1.4rem;
+  margin-bottom: 0.15rem;
+  text-align: center;
+  font-weight: 600;
+}
+
+.calendar-item {
+  display: block;
+  margin-bottom: 0.15rem;
+  padding: 0.05rem 0.3rem;
+  border-radius: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.calendar-item.main {
+  color: #fff;
+  background: var(--brand);
+}
+
+.calendar-item.event {
+  color: #7a5410;
+  background: #fdf1dc;
+  border-left: 3px solid var(--accent);
+}
+
+.calendar-legend {
+  display: flex;
+  gap: 0.5rem;
+  margin: 0.5rem 0 0;
+  font-size: 0.8rem;
+}
+
+.calendar-legend .calendar-item {
+  display: inline-block;
+}
+
+.panel h4 {
+  margin: 1rem 0 0.4rem;
+  font-size: 0.95rem;
+}
+
+.event-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.event-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.event-list li:last-child {
+  border-bottom: 0;
+}
+
+.calendar-tool {
+  margin-top: 1rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--line);
+}
+
+.calendar-tool summary {
+  font-weight: 600;
+  cursor: pointer;
+  color: var(--brand);
+}
+
+.calendar-tool[open] summary {
+  margin-bottom: 0.75rem;
+}
+
+.calendar-footer {
+  margin: 1rem 0 0;
+  font-size: 0.85rem;
+}
+
+.conflict-flag {
+  display: inline-block;
+  padding: 0.1rem 0.55rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #8a2f23;
+  background: #fbe9e6;
+  border: 1px solid #d08a7e;
+  border-radius: 999px;
+}
+
+.calendar-notice {
+  padding: 0.6rem 0.9rem;
+  border-radius: 8px;
+  background: #fdf1dc;
+  border: 1px solid var(--accent);
+}
+
+.subscribe-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.check-label {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  font-weight: normal !important;
+}
+
+.check-label input {
+  margin-top: 0.2rem;
 }
 
 @media (max-width: 760px) {
   .activity-layout,
   .form-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+/* On a phone the day cells are too narrow for titles: show a bar per item,
+   with the full text in the list below and the item's title tooltip. */
+@media (max-width: 560px) {
+  .calendar-grid td {
+    height: 3.25rem;
+  }
+
+  .calendar-grid .calendar-item {
+    height: 0.35rem;
+    padding: 0;
+    font-size: 0;
   }
 }

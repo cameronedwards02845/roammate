@@ -48,6 +48,9 @@ PUBLIC_ENDPOINTS = {
     # EXT-CAL-002: calendar apps fetch the feed with no session; the token in
     # its URL is the credential (scheduling.CalendarFeed.user_for).
     "main.calendar_feed",
+    # FR-PE-011: an invite link may be opened by someone without an account
+    # yet; main.invite sends them to sign up and back.
+    "main.invite",
 }
 
 # FR-MESS-009: endpoints called by page scripts. Signed out, they get a 401

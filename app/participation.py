@@ -24,9 +24,8 @@ an in-app prompt when an Admin tries to leave without a successor, but that
 leave is refused and rolled back, taking the outbox row with it. The refusal
 itself is the prompt: leave() returns it to the Admin, who is right there.
 
-Not here yet:
-  GAP (FR-PE-011): invitations. They need the email half of the
-    Notification module.
+Invitations (FR-PE-011) are app/invitations.py, which reuses this module's
+eligibility rules.
 """
 
 from collections import namedtuple

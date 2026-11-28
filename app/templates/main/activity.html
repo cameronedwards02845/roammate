@@ -345,6 +345,60 @@
         </ul>
       </section>
 
+      {# FR-PE-011 invitations: Admin and Editors, while the activity is
+         live. Joining through an invite skips approval, nothing else. #}
+      {% if can_invite %}
+      <section class="panel stack" id="invite">
+        <h3>Invite people</h3>
+
+        <form method="post" action="{{ url_for('main.send_invites', activity_id=activity.id) }}" class="stack">
+          <div class="field">
+            <label for="invite-emails">By email</label>
+            <textarea id="invite-emails" name="emails" rows="2" placeholder="name@case.edu, another@case.edu" required></textarea>
+          </div>
+          <button type="submit" class="button secondary small">Send invites</button>
+        </form>
+
+        {% if pending_invites %}
+        <ul class="request-list">
+          {% for invitation in pending_invites %}
+          <li>
+            <span class="name">{{ invitation.email }} <span class="muted">&middot; invited {{ invitation.created_at.strftime('%b %d') }}</span></span>
+            <form class="inline-form" method="post"
+              action="{{ url_for('main.revoke_invite', activity_id=activity.id, invitation_id=invitation.id) }}">
+              <button type="submit" class="button secondary small">Cancel</button>
+            </form>
+          </li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+
+        <div class="field">
+          <label for="invite-link">Shareable link</label>
+          {% if invite_link %}
+          <input type="text" id="invite-link" readonly value="{{ invite_link_url }}" onclick="this.select()" />
+          <p class="muted">
+            Used {{ invite_link.use_count }}{% if invite_link.max_uses %} of {{ invite_link.max_uses }}{% endif %}
+            time{{ 's' if (invite_link.max_uses or invite_link.use_count) != 1 }}
+            &middot; works until {{ invite_link.expires_at.strftime('%b %d') }}
+          </p>
+          <form method="post" action="{{ url_for('main.invite_link', activity_id=activity.id) }}" class="invite-actions">
+            <button type="submit" name="action" value="create" class="button secondary small"
+              onclick="return confirm('Make a new link? The current one stops working.');">New link</button>
+            <button type="submit" name="action" value="disable" class="button secondary small">Turn off</button>
+          </form>
+          {% else %}
+          <form method="post" action="{{ url_for('main.invite_link', activity_id=activity.id) }}" class="invite-actions">
+            <input type="hidden" name="action" value="create" />
+            <input type="number" name="max_uses" min="1" max="500" placeholder="No use limit" aria-label="Use limit (optional)" class="small-number" />
+            <button type="submit" class="button secondary small">Create link</button>
+          </form>
+          <p class="muted">Anyone at your university with the link can join for 7 days, skipping approval.</p>
+          {% endif %}
+        </div>
+      </section>
+      {% endif %}
+
       {# FR-ACE-009 status, FR-ACE-008 finalization: Admin and Editors. #}
       {% if (status_targets or (can('finalize_field') and finalizable)) and not terminal %}
       <section class="panel stack">

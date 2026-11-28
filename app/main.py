@@ -39,7 +39,7 @@ from urllib.parse import quote
 
 from flask import (
     Blueprint, abort, current_app, flash, jsonify, redirect, render_template, request,
-    make_response, url_for,
+    make_response, session, url_for,
 )
 import flask_login
 
@@ -55,9 +55,11 @@ from .activities import (
 from .activity_rules import SCHOOL_YEARS, ActivityStatusMachine, RolePolicy
 from .participation import JOINED, ParticipationService
 from .feed import FeedService
+from .invitations import InvitationService, token_for
 from .messaging import MessageService
 from .notifications import NotificationService, describe, record_mentions
 from .scheduling import CalendarFeed, CalendarService, ConflictChecker
+from . import ratelimit
 
 bp = Blueprint("main", __name__)
 
@@ -265,6 +267,13 @@ def _render_form(activity, values, status=200):
 @flask_login.login_required
 def index():
     user = flask_login.current_user
+
+    # FR-PE-011: someone who opened an invite before signing up or in lands
+    # here afterwards; send them back to it.
+    pending_invite = session.pop("pending_invite", None)
+    if pending_invite:
+        return redirect(url_for("main.invite", token=pending_invite))
+
     query = _university_scoped(
         db.select(model.Activity).where(model.Activity.status == model.STATUS_OPEN)
     ).order_by(model.Activity.created_at.desc()).limit(4)
@@ -592,9 +601,123 @@ def activity(activity_id, forum_topic=None):
         # and ?edit=<id> shows the edit form where the script is not running.
         poll_since=model.utcnow().isoformat(),
         editing_id=request.args.get("edit", type=int),
-        
+        # FR-PE-011: the invite panel, for the Admin and Editors.
+        **_invite_panel(activity, role),
     )
 
+
+def _invite_panel(activity, role):
+    if not InvitationService.can_manage(role) or ActivityStatusMachine.is_terminal(activity.status):
+        return {"invite_link": None, "pending_invites": [], "can_invite": False}
+    link = InvitationService.live_link(activity)
+    return {
+        "can_invite": True,
+        "invite_link": link,
+        "invite_link_url": (url_for("main.invite", token=token_for(link), _external=True)
+                            if link else None),
+        "pending_invites": InvitationService.pending(activity),
+    }
+
+
+# --- FR-PE-011 invitations ----------------------------------------------------
+
+def _invites_back(activity_id):
+    return redirect(url_for("main.activity", activity_id=activity_id, _anchor="invite"))
+
+
+# FR-PE-011 invite by email, Admin and Editors. Rate-limited per client,
+# because each address is an email this server sends (FR-AUTH-018).
+@bp.route("/activity/<activity_id>/invites", methods=["POST"])
+@flask_login.login_required
+def send_invites(activity_id):
+    if ratelimit._too_many("send_invites", limit=20, window_seconds=3600):
+        flash("You've sent a lot of invites. Please wait a while before sending more.", "error")
+        return _invites_back(activity_id)
+    errors, invited = InvitationService.invite_emails(
+        activity_id, flask_login.current_user, request.form.get("emails"))
+    if errors and NOT_FOUND in errors:
+        abort(404)
+    if errors:
+        _flash_all(errors)
+    else:
+        flash(f"Invite sent to {', '.join(invited)}.", "success")
+    return _invites_back(activity_id)
+
+
+@bp.route("/activity/<activity_id>/invites/<invitation_id>/revoke", methods=["POST"])
+@flask_login.login_required
+def revoke_invite(activity_id, invitation_id):
+    errors, _ = InvitationService.revoke(activity_id, flask_login.current_user, invitation_id)
+    if errors and NOT_FOUND in errors:
+        abort(404)
+    if errors:
+        _flash_all(errors)
+    else:
+        flash("Invite cancelled.", "success")
+    return _invites_back(activity_id)
+
+
+# FR-PE-011 the shareable link: create (or replace) it, or turn it off.
+@bp.route("/activity/<activity_id>/invite_link", methods=["POST"])
+@flask_login.login_required
+def invite_link(activity_id):
+    action = request.form.get("action")
+    if action not in ("create", "disable"):
+        abort(400)
+    max_uses = request.form.get("max_uses", type=int)
+    errors, _ = InvitationService.set_link(
+        activity_id, flask_login.current_user, action, max_uses=max_uses)
+    if errors and NOT_FOUND in errors:
+        abort(404)
+    if errors:
+        _flash_all(errors)
+    else:
+        flash("Invite link ready." if action == "create" else "Invite link turned off.",
+              "success")
+    return _invites_back(activity_id)
+
+
+# FR-PE-011 the invite landing page. Public (auth.PUBLIC_ENDPOINTS), because
+# the person opening it may not have an account yet: they are sent to sign up
+# or log in with the token kept in the session, and main.index brings them
+# back here afterwards. Showing the page never uses the invite -- link
+# previews in chat apps fetch it -- only the Join button's POST does.
+@bp.route("/invite/<token>")
+def invite(token):
+    from . import auth
+
+    user = flask_login.current_user
+    if not user.is_authenticated:
+        session["pending_invite"] = token
+        if auth._clerk_session_may_exist() and auth._may_refresh():
+            return redirect(url_for("auth.refresh", next=request.path))
+        flash("You've been invited to an activity. Sign up or log in to join it.")
+        return redirect(url_for("auth.signup"))
+    if not user.email_verified or not user.profile_complete:
+        # The gate on main.index sends them through verification and the
+        # rest of sign-up first, then index returns them here.
+        session["pending_invite"] = token
+        return redirect(url_for("main.index"))
+
+    found = InvitationService.lookup(token, user)
+    activity = found.invitation.activity if found.invitation and not found.error else None
+    already_in = activity is not None and _role_in(activity, user) is not None
+    return render_template("main/invite.html", token=token, error=found.error,
+                           invitation=found.invitation if activity else None,
+                           activity=activity, already_in=already_in)
+
+
+@bp.route("/invite/<token>/accept", methods=["POST"])
+@flask_login.login_required
+def accept_invite(token):
+    errors, result = InvitationService.accept(token, flask_login.current_user)
+    if errors:
+        _flash_all(errors)
+        return redirect(url_for("main.invite", token=token))
+    activity, outcome = result
+    flash("You're in!" if outcome == JOINED
+          else "The activity is full, so you're on the waitlist.", "success")
+    return redirect(url_for("main.activity", activity_id=activity.id))
 
 # --- EXT-CAL-001 to 003 the activity calendar --------------------------------
 

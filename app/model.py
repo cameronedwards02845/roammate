@@ -563,10 +563,37 @@ class WaitlistEntry(db.Model):
     user = db.relationship("User")
 
 
+INVITE_EMAIL = "EMAIL"
+INVITE_LINK = "LINK"
+INVITE_KINDS = (INVITE_EMAIL, INVITE_LINK)
+
+
 class Invitation(db.Model):
-    """FR-PE-011. Single-use, stored only as a hash (NFR-SECU-007)."""
+    """FR-PE-011. Stored only as a hash (NFR-SECU-007).
+
+    Two kinds (app/invitations.py):
+      EMAIL  sent to one address, single-use: used_at is set on acceptance.
+      LINK   a shareable link, reusable until it expires, is revoked or hits
+             max_uses. At most one live link per activity.
+
+    DEVIATION: the design has every invitation single-use. A link pasted
+    into a group chat has to admit several people, so LINK rows count uses
+    instead.
+    """
 
     __tablename__ = "invitations"
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('" + "', '".join(INVITE_KINDS) + "')",
+            name="ck_invitation_kind",
+        ),
+        CheckConstraint("use_count >= 0", name="ck_invitation_use_count"),
+        CheckConstraint("max_uses IS NULL OR max_uses > 0", name="ck_invitation_max_uses"),
+        Index("uq_invitation_live_link", "activity_id", unique=True,
+              sqlite_where=db.text("kind = 'LINK' AND revoked_at IS NULL"),
+              postgresql_where=db.text("kind = 'LINK' AND revoked_at IS NULL")),
+        Index("ix_invitation_activity", "activity_id"),
+    )
 
     id = _uuid_pk()
     activity_id = db.Column(db.String(36), db.ForeignKey("activities.id", ondelete="CASCADE"),
@@ -574,10 +601,16 @@ class Invitation(db.Model):
     # Nullable for the same reason as Activity.creator_id above.
     invited_by = db.Column(db.String(36),
                            db.ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    kind = db.Column(db.String(10), default=INVITE_EMAIL, server_default=INVITE_EMAIL,
+                     nullable=False)
     email = db.Column(db.String(255))
     token_hash = db.Column(db.String(64), unique=True, nullable=False)
     expires_at = db.Column(db.DateTime(timezone=True), nullable=False)
     used_at = db.Column(db.DateTime(timezone=True))
+    use_count = db.Column(db.Integer, default=0, server_default="0", nullable=False)
+    max_uses = db.Column(db.Integer)
+    revoked_at = db.Column(db.DateTime(timezone=True))
+    created_at = db.Column(db.DateTime(timezone=True), default=utcnow, nullable=False)
 
     activity = db.relationship("Activity", backref="invitations")
     inviter = db.relationship("User", foreign_keys=[invited_by])

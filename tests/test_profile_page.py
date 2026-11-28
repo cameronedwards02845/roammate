@@ -110,3 +110,10 @@ def test_no_dead_endpoint_references_remain(client, peer):
     body = client.get(f"/profile/{peer.id}").get_data(as_text=True)
     for dead in ("user_followers", "user_following", "toggle_follow"):
         assert dead not in body
+
+
+def test_the_profile_shows_the_users_name(client, peer):
+    """The <h2> name heading was dropped when the default-avatar block was
+    rewritten (a685023), leaving profiles with no name on them."""
+    _me(client)
+    assert "<h2>Grace Hopper</h2>" in client.get(f"/profile/{peer.id}").get_data(as_text=True)

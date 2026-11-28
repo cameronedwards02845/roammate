@@ -122,6 +122,38 @@
     border-color: var(--brand);
   }
   
+  /* ---------- Notifications bell ---------- */
+
+  .header-notifications {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    color: var(--brand);
+    border-radius: 50%;
+  }
+
+  .header-notifications:hover {
+    background: var(--paper);
+  }
+
+  .notification-badge {
+    position: absolute;
+    top: 2px;
+    right: 0;
+    min-width: 1.1rem;
+    padding: 0 0.3rem;
+    font-size: 0.7rem;
+    font-weight: 700;
+    line-height: 1.1rem;
+    text-align: center;
+    color: #fff;
+    background: #a33a2b;
+    border-radius: 999px;
+  }
+
   /* ---------- Logout button ---------- */
   
   .logout-form {

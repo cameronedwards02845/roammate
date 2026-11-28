@@ -54,6 +54,7 @@ from .activities import (
 from .activity_rules import SCHOOL_YEARS, ActivityStatusMachine, RolePolicy
 from .participation import JOINED, ParticipationService
 from .feed import FeedService
+from .notifications import NotificationService, describe, record_mentions
 from .scheduling import CalendarFeed, CalendarService, ConflictChecker
 
 bp = Blueprint("main", __name__)
@@ -581,6 +582,11 @@ def activity(activity_id, forum_topic=None):
         conflicts=conflicts,
         month_view=month_view,
         new_event=new_event,
+        # FR-MESS-008: who the board's @ picker offers -- everyone in the
+        # activity but the viewer, as notifications.find_mentions matches them.
+        mention_names=[m.user.name for m in members
+                       if m.user_id != user.id and m.user.name],
+        
     )
 
 
@@ -761,9 +767,10 @@ def leave_activity(activity_id):
 
 # FR-MESS-002 non-empty and 500 characters or fewer; FR-MESS-004 participants
 # only; FR-MESS-003 and FR-MESS-005 topics.
-# GAP (FR-MESS-007, FR-MESS-008): no edit or delete with the "message deleted
-#   by author" placeholder, and no @mention parsing. Message.deleted_at,
-#   Message.edited_at and model.MessageMention exist for both.
+# FR-MESS-008 @mentions of other members are recorded and notified
+#   (notifications.record_mentions).
+# GAP (FR-MESS-007): no edit or delete with the "message deleted by author"
+#   placeholder. Message.deleted_at and Message.edited_at exist for it.
 # FR-MESS-009: answers JSON when asked, for the board's script.
 @bp.route("/activity/<activity_id>/message", methods=["POST"])
 @flask_login.login_required
@@ -814,6 +821,9 @@ def new_message(activity_id):
 
     message = model.Message(topic_id=topic.id, author_id=user.id, body=content)
     db.session.add(message)
+    # The id is assigned at insert, and the mention events need it.
+    db.session.flush()
+    record_mentions(message, activity, user)
     db.session.commit()
 
     if wants_json:
@@ -1041,6 +1051,22 @@ def browse_activities():
     return render_template("main/browse_activities.html", activities=activities,
                            activity_types=activity_types.all_types(), filters=request.args,
                            conflicts=conflicts, hide_conflicts=hide_conflicts)
+
+# --- Notifications -----------------------------------------------------------
+
+# The design's notification event table, in-app half: what happened that
+# concerns the viewer, newest first. Opening the tab marks everything read;
+# what was unread on arrival stays highlighted for this one view.
+@bp.route("/notifications")
+@flask_login.login_required
+def notifications():
+    user = flask_login.current_user
+    items = NotificationService.recent(user)
+    rows = [(n, *describe(n), n.read_at is None) for n in items]
+    if any(unread for *_, unread in rows):
+        NotificationService.mark_all_read(user)
+    return render_template("main/notifications.html", rows=rows)
+
 
 # FR-PROF-006 followed users prioritized; FR-AD-001 personalized feed.
 @bp.route("/feed")

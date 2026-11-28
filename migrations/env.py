@@ -15,7 +15,11 @@ config = context.config
 
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.
-fileConfig(config.config_file_name)
+# disable_existing_loggers=False: the default turns off every logger already
+# created -- including the app's own -- for the rest of the process. That is
+# harmless for `flask db upgrade`, but the test suite runs migrations in the
+# same process as everything else and lost the app's log output after them.
+fileConfig(config.config_file_name, disable_existing_loggers=False)
 logger = logging.getLogger('alembic.env')
 
 

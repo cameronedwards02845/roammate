@@ -1,0 +1,436 @@
+"""EXT-CAL-001 to 003: activity calendars, calendar feeds and clash flags.
+
+The signed-in user is the conftest identity, user_clerk_1 ("me").
+"""
+
+import datetime
+import json
+from datetime import timedelta
+
+import pytest
+
+from app import db, model
+from app.activities import ActivityService, MembershipManager
+from app.activity_rules import ADMIN, ATTENDEE, EDITOR, RolePolicy
+from app.scheduling import CalendarFeed, CalendarService, ConflictChecker
+
+from .conftest import complete_profile_form
+
+# Far enough ahead to be safely in the future whatever time the suite runs.
+SOON = (datetime.datetime.now() + timedelta(days=10)).replace(
+    hour=18, minute=0, second=0, microsecond=0)
+
+
+def fmt(moment):
+    return moment.strftime("%Y-%m-%dT%H:%M")
+
+
+@pytest.fixture
+def me(client):
+    client.post("/auth/signup2", data=complete_profile_form())
+    return db.session.execute(
+        db.select(model.User).where(model.User.auth_provider_id == "user_clerk_1")
+    ).scalar_one()
+
+
+@pytest.fixture
+def peer(me):
+    peer = model.User(
+        auth_provider_id="user_clerk_2", email="peer@case.edu",
+        first_name="Grace", last_name="Hopper", email_verified=True,
+        gender="Woman", school_year="Senior", university_id=me.university_id,
+        birthday=datetime.date(2000, 1, 1),
+    )
+    db.session.add(peer)
+    db.session.commit()
+    return peer
+
+
+@pytest.fixture
+def make_activity(me):
+    def _make(admin=None, start=SOON, hours=2, **overrides):
+        fields = {
+            "title": "Lake trip",
+            "description": "A day at the lake.",
+            "meeting_point": "Thwing Center",
+            "start_at": fmt(start),
+            "end_at": fmt(start + timedelta(hours=hours)),
+            "max_attendees": 6,
+            **overrides,
+        }
+        errors, activity = ActivityService.create(admin or me, fields)
+        assert errors == []
+        return activity
+    return _make
+
+
+def join(activity, user, role=ATTENDEE):
+    MembershipManager.add(activity, user.id, role)
+    db.session.commit()
+
+
+def add_event(client, activity, title="Packing meetup", start=None, hours=1, **extra):
+    start = start or SOON - timedelta(days=2)
+    return client.post(f"/activity/{activity.id}/calendar/events", data={
+        "title": title, "start_at": fmt(start),
+        "end_at": fmt(start + timedelta(hours=hours)), **extra})
+
+
+# --- EXT-CAL-001 the activity calendar ----------------------------------------
+
+def test_the_admin_adds_a_planning_event(client, me, make_activity):
+    activity = make_activity()
+    response = add_event(client, activity, notes="Bring a tent")
+
+    assert response.status_code == 302
+    assert "#calendar" in response.headers["Location"]
+    event = db.session.execute(db.select(model.CalendarEvent)).scalar_one()
+    assert (event.title, event.notes, event.created_by) == ("Packing meetup", "Bring a tent", me.id)
+
+    page = client.get(f"/activity/{activity.id}").get_data(as_text=True)
+    assert 'id="calendar"' in page
+    assert "Packing meetup" in page
+    assert "Bring a tent" in page
+
+
+def test_an_attendee_cannot_add_events(client, me, peer, make_activity):
+    activity = make_activity(admin=peer)
+    join(activity, me)
+
+    add_event(client, activity)
+
+    assert db.session.execute(db.select(model.CalendarEvent)).first() is None
+    page = client.get(f"/activity/{activity.id}").get_data(as_text=True)
+    assert "permission" in page
+    assert "Add a planning event" not in page        # the form is hidden too
+
+
+def test_editors_may_schedule_and_attendees_may_not():
+    assert RolePolicy.can(ADMIN, "schedule_event")
+    assert RolePolicy.can(EDITOR, "schedule_event")
+    assert not RolePolicy.can(ATTENDEE, "schedule_event")
+
+
+@pytest.mark.parametrize("title, start_offset, hours, message", [
+    ("", timedelta(days=1), 1, "Give the event a title."),
+    ("Meetup", timedelta(days=1), -1, "The event has to end after it starts."),
+    ("Meetup", timedelta(days=1), 24 * 15, "at most 14 days"),
+    ("Meetup", timedelta(days=-3), 1, "already be over"),
+])
+def test_planning_events_are_validated(client, make_activity, title, start_offset, hours, message):
+    activity = make_activity()
+    start = datetime.datetime.now().replace(second=0, microsecond=0) + start_offset
+    response = add_event(client, activity, title=title, start=start, hours=hours)
+
+    assert db.session.execute(db.select(model.CalendarEvent)).first() is None
+    # What was typed comes back, so the form is not emptied.
+    assert "new_start=" in response.headers["Location"]
+    page = client.get(response.headers["Location"]).get_data(as_text=True)
+    assert message in page
+
+
+def test_a_cancelled_activitys_calendar_is_read_only(client, me, make_activity):
+    activity = make_activity()
+    ActivityService.change_status(activity.id, me, "CANCELLED")
+
+    add_event(client, activity)
+
+    assert db.session.execute(db.select(model.CalendarEvent)).first() is None
+
+
+def test_another_universitys_activity_is_a_404(client, me):
+    other_university = db.session.execute(
+        db.select(model.University).where(model.University.id != me.university_id).limit(1)
+    ).scalar_one()
+    outsider = model.User(
+        auth_provider_id="outsider", email="out@elsewhere.edu", first_name="O",
+        last_name="Utsider", university_id=other_university.id,
+        birthday=datetime.date(2000, 1, 1), gender="Man", school_year="Junior")
+    db.session.add(outsider)
+    db.session.commit()
+    errors, activity = ActivityService.create(outsider, {
+        "title": "Elsewhere", "description": "x", "meeting_point": "y",
+        "start_at": fmt(SOON), "end_at": fmt(SOON + timedelta(hours=1)), "max_attendees": 3})
+    assert errors == []
+
+    assert add_event(client, activity).status_code == 404
+
+
+def test_non_members_do_not_see_the_calendar(client, me, peer, make_activity):
+    activity = make_activity(admin=peer)
+    page = client.get(f"/activity/{activity.id}").get_data(as_text=True)
+    assert 'id="calendar"' not in page
+
+
+def test_removing_an_event(client, make_activity):
+    activity = make_activity()
+    add_event(client, activity)
+    event = db.session.execute(db.select(model.CalendarEvent)).scalar_one()
+
+    client.post(f"/activity/{activity.id}/calendar/events/{event.id}/delete")
+
+    assert db.session.execute(db.select(model.CalendarEvent)).first() is None
+
+
+def test_an_event_of_another_activity_cannot_be_removed_through_this_one(client, make_activity):
+    first, second = make_activity(), make_activity(title="Other")
+    add_event(client, second)
+    event = db.session.execute(db.select(model.CalendarEvent)).scalar_one()
+
+    response = client.post(f"/activity/{first.id}/calendar/events/{event.id}/delete")
+
+    assert response.status_code == 404
+    assert db.session.get(model.CalendarEvent, event.id) is not None
+
+
+def test_the_month_grid_places_the_main_event_and_planning_events(app, me, make_activity):
+    start = datetime.datetime(2030, 3, 14, 18, 0)
+    activity = make_activity(start=start)
+    db.session.add(model.CalendarEvent(
+        activity_id=activity.id, title="Overnight", created_by=me.id,
+        start_at=datetime.datetime(2030, 3, 9, 22, 0), end_at=datetime.datetime(2030, 3, 10, 2, 0)))
+    db.session.add(model.CalendarEvent(
+        activity_id=activity.id, title="Till midnight", created_by=me.id,
+        start_at=datetime.datetime(2030, 3, 20, 22, 0), end_at=datetime.datetime(2030, 3, 21, 0, 0)))
+    db.session.commit()
+
+    view = CalendarService.month(activity, today=datetime.date(2030, 3, 1))
+
+    assert view.label == "March 2030"            # defaults to the activity's month
+    assert (view.previous, view.next) == ("2030-02", "2030-04")
+    days = {day.date: [item.title for item in day.items] for week in view.weeks for day in week}
+    assert days[datetime.date(2030, 3, 14)] == ["Lake trip"]
+    assert days[datetime.date(2030, 3, 9)] == ["Overnight"]
+    assert days[datetime.date(2030, 3, 10)] == ["Overnight"]
+    assert days[datetime.date(2030, 3, 20)] == ["Till midnight"]
+    assert days[datetime.date(2030, 3, 21)] == []
+    assert view.weeks[0][0].date.weekday() == 6  # Sunday first
+
+
+def test_the_month_can_be_chosen_and_nonsense_falls_back(app, make_activity):
+    activity = make_activity(start=datetime.datetime(2030, 3, 14, 18, 0))
+    assert CalendarService.month(activity, "2030-12").label == "December 2030"
+    assert CalendarService.month(activity, "2030-12").next == "2031-01"
+    assert CalendarService.month(activity, "garbage").label == "March 2030"
+    assert CalendarService.month(activity, "2030-13").label == "March 2030"
+
+
+# --- EXT-CAL-002 the subscription feed ----------------------------------------
+
+def feed_path(url):
+    """The path part of an absolute feed URL, for the test client."""
+    return "/" + url.split("://", 1)[1].split("/", 1)[1]
+
+
+def feed_url(app, user):
+    # Building an absolute URL needs a request; outside a route there is none.
+    with app.test_request_context():
+        return CalendarFeed.url(user)
+
+
+def feed_body(app, user):
+    with app.test_request_context():
+        return CalendarFeed.for_user(user)
+
+
+def signed_out(app):
+    """Calendar apps fetch the feed with no session."""
+    app.config["_SIGNED_IN"]["signed_in"] = False
+
+
+def test_the_feed_is_off_until_asked_for(app, client, me):
+    assert feed_url(app, me) is None
+    page = client.get("/settings/calendar").get_data(as_text=True)
+    assert "Create my calendar link" in page
+
+
+def test_a_calendar_app_can_read_the_feed_without_a_session(app, client, me, make_activity):
+    activity = make_activity()
+    add_event(client, activity, title="Gear check", notes="Bring tents; and stoves")
+    client.post("/settings/calendar", data={"action": "enable"})
+    url = feed_url(app, me)
+
+    signed_out(app)
+    response = client.get(feed_path(url))
+
+    assert response.status_code == 200
+    assert response.mimetype == "text/calendar"
+    body = response.get_data(as_text=True)
+    assert body.startswith("BEGIN:VCALENDAR\r\n")
+    assert f"UID:activity-{activity.id}@roammate" in body
+    assert "SUMMARY:Lake trip" in body
+    assert "SUMMARY:Gear check · Lake trip" in body
+    assert "Bring tents\\; and stoves" in body          # escaped per RFC 5545
+
+
+def test_the_settings_page_offers_subscribe_links(app, client, me):
+    client.post("/settings/calendar", data={"action": "enable"})
+    page = client.get("/settings/calendar").get_data(as_text=True)
+
+    assert feed_url(app, me) in page
+    assert "calendar.google.com/calendar/r?cid=webcal%3A%2F%2F" in page
+    assert 'href="webcal://' in page
+    # The test client's host is localhost, which Google cannot reach.
+    assert "can't reach the link" in page
+
+
+def test_a_wrong_token_is_a_404(app, client, me):
+    client.post("/settings/calendar", data={"action": "enable"})
+    signed_out(app)
+    assert client.get(f"/calendar/{me.auth_provider_id}/{'0' * 32}.ics").status_code == 404
+    assert client.get(f"/calendar/nobody/{'0' * 32}.ics").status_code == 404
+
+
+def test_a_new_link_revokes_the_old_one(app, client, me):
+    client.post("/settings/calendar", data={"action": "enable"})
+    old = feed_url(app, me)
+    client.post("/settings/calendar", data={"action": "reset"})
+    new = feed_url(app, me)
+
+    signed_out(app)
+    assert old != new
+    assert client.get(feed_path(old)).status_code == 404
+    assert client.get(feed_path(new)).status_code == 200
+
+
+def test_turning_the_feed_off_kills_the_link_for_good(app, client, me):
+    client.post("/settings/calendar", data={"action": "enable"})
+    old = feed_url(app, me)
+    client.post("/settings/calendar", data={"action": "disable"})
+    assert feed_url(app, me) is None
+    # Turning it back on must not revive the URL that was turned off.
+    client.post("/settings/calendar", data={"action": "enable"})
+
+    signed_out(app)
+    assert client.get(feed_path(old)).status_code == 404
+
+
+def test_the_feed_holds_only_live_activities_youre_in(app, client, me, peer, make_activity):
+    mine = make_activity(title="Mine")
+    cancelled = make_activity(title="Called off")
+    ActivityService.change_status(cancelled.id, me, "CANCELLED")
+    make_activity(admin=peer, title="Not mine")
+    long_ago = make_activity(title="Long ago")
+    long_ago.start_at = datetime.datetime.now() - timedelta(days=60, hours=2)
+    long_ago.end_at = datetime.datetime.now() - timedelta(days=60)
+    db.session.commit()
+
+    body = feed_body(app, me)
+
+    assert "SUMMARY:Mine" in body
+    assert "Called off" not in body
+    assert "Not mine" not in body
+    assert "Long ago" not in body
+    assert mine.id in body
+
+
+def test_times_are_sent_in_utc(app, me, make_activity):
+    start = datetime.datetime(2030, 7, 4, 18, 0)               # EDT, UTC-4
+    make_activity(start=start)
+    assert "DTSTART:20300704T220000Z" in feed_body(app, me)
+
+
+def test_export_includes_the_calendar_but_not_the_link(app, client, me, make_activity):
+    activity = make_activity()
+    add_event(client, activity, title="Gear check")
+    client.post("/settings/calendar", data={"action": "enable"})
+
+    payload = json.loads(client.get("/auth/export").data)
+
+    assert payload["calendar"]["feed_enabled"] is True
+    assert [e["title"] for e in payload["calendar"]["events_created"]] == ["Gear check"]
+    assert feed_url(app, me).rsplit("/", 1)[1] not in json.dumps(payload)
+
+
+# --- EXT-CAL-002 the one-off download -----------------------------------------
+
+def test_members_download_the_activity_with_its_planning_events(client, me, make_activity):
+    activity = make_activity()
+    add_event(client, activity, title="Gear check")
+
+    response = client.get(f"/activity/{activity.id}/calendar.ics")
+
+    assert response.mimetype == "text/calendar"
+    assert "attachment" in response.headers["Content-Disposition"]
+    body = response.get_data(as_text=True)
+    assert "SUMMARY:Lake trip" in body and "Gear check" in body
+
+
+def test_non_members_download_only_the_main_event(client, me, peer, make_activity):
+    activity = make_activity(admin=peer)
+    db.session.add(model.CalendarEvent(
+        activity_id=activity.id, title="Members only", created_by=peer.id,
+        start_at=SOON - timedelta(days=1), end_at=SOON - timedelta(days=1, hours=-1)))
+    db.session.commit()
+
+    body = client.get(f"/activity/{activity.id}/calendar.ics").get_data(as_text=True)
+
+    assert "SUMMARY:Lake trip" in body
+    assert "Members only" not in body
+
+
+def test_the_activity_page_links_to_both(client, me, make_activity):
+    activity = make_activity()
+    page = client.get(f"/activity/{activity.id}").get_data(as_text=True)
+    assert f"/activity/{activity.id}/calendar.ics" in page
+    assert "/settings/calendar" in page
+
+
+# --- EXT-CAL-003 clashes with your other plans --------------------------------
+
+def test_browse_flags_an_activity_that_clashes_with_one_youre_in(client, me, peer,
+                                                                 make_activity):
+    make_activity(title="My trip")                       # I'm the admin, so I'm in it
+    make_activity(admin=peer, title="Overlapping hike", start=SOON + timedelta(hours=1))
+    make_activity(admin=peer, title="Free day", start=SOON + timedelta(days=3))
+
+    page = client.get("/browse_activities").get_data(as_text=True)
+
+    assert page.count(">Clashes with My trip<") == 1          # the label, not its tooltip
+    assert "Overlapping hike" in page and "Free day" in page
+
+
+def test_browse_can_hide_clashes(client, me, peer, make_activity):
+    make_activity(title="My trip")
+    make_activity(admin=peer, title="Overlapping hike", start=SOON + timedelta(hours=1))
+    make_activity(admin=peer, title="Free day", start=SOON + timedelta(days=3))
+
+    page = client.get("/browse_activities?hide_conflicts=1").get_data(as_text=True)
+
+    assert "Overlapping hike" not in page
+    assert "Free day" in page
+
+
+def test_planning_events_count_as_plans(client, me, peer, make_activity):
+    mine = make_activity(title="My trip", start=SOON + timedelta(days=5))
+    meetup = SOON - timedelta(days=2)
+    add_event(client, mine, title="Gear check", start=meetup, hours=2)
+    other = make_activity(admin=peer, title="Evening", start=meetup + timedelta(hours=1))
+
+    assert ConflictChecker.for_user(me, [other]) == {other.id: "Gear check (My trip)"}
+
+
+def test_an_activity_never_clashes_with_itself_or_its_own_events(client, me, make_activity):
+    activity = make_activity()
+    add_event(client, activity, title="Overlap", start=SOON, hours=1)
+    assert ConflictChecker.for_user(me, [activity]) == {}
+
+
+def test_cancelled_activities_and_back_to_back_plans_do_not_clash(app, me, peer,
+                                                                  make_activity):
+    cancelled = make_activity(title="Called off")
+    ActivityService.change_status(cancelled.id, me, "CANCELLED")
+    make_activity(title="Morning", start=SOON - timedelta(hours=2), hours=2)
+    other = make_activity(admin=peer, title="Evening")       # starts as Morning ends
+
+    assert ConflictChecker.for_user(me, [other]) == {}
+
+
+def test_the_home_and_activity_pages_flag_clashes(client, me, peer, make_activity):
+    make_activity(title="My trip")
+    other = make_activity(admin=peer, title="Overlapping hike", start=SOON + timedelta(hours=1))
+    join(other, me)
+
+    assert "Clashes with My trip" in client.get("/").get_data(as_text=True)
+    assert "Clashes with My trip" in client.get(
+        f"/activity/{other.id}").get_data(as_text=True)

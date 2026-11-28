@@ -64,6 +64,12 @@ def create_app(test_config=None):
         MAIL_PASSWORD=os.environ.get("MAIL_PASSWORD"),
         MAIL_FROM=os.environ.get("MAIL_FROM"),
         MAIL_USE_TLS=os.environ.get("MAIL_USE_TLS", "1") != "0",
+      
+        # EXT-CAL-002: activity times are wall-clock times with no zone, and
+        # the calendar feed sends UTC, so this is the zone they are converted
+        # from. One zone for the whole deployment; see the GAP in
+        # app/scheduling.py.
+        CALENDAR_TIMEZONE=os.environ.get("CALENDAR_TIMEZONE", "America/New_York"),
 
         # Our own cookie carries no credentials -- only the cached `sid`/`uni`
         # context from the Clerk session. FR-AUTH-008's 30 days is a Clerk

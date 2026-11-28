@@ -8,3 +8,5 @@ Flask-Migrate>=4.0
 # psycopg 3: SQLAlchemy 2.1 resolves a bare postgresql:// URL to this
 # driver, so Neon's connection string works without rewriting its scheme.
 psycopg[binary]>=3.2
+# zoneinfo's data, for platforms without a system tz database.
+tzdata>=2024.1

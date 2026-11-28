@@ -34,10 +34,11 @@ DESIGN DEVIATIONS that apply to this whole file:
 import os
 import uuid
 from datetime import datetime
+from urllib.parse import quote
 
 from flask import (
     Blueprint, abort, current_app, flash, jsonify, redirect, render_template, request,
-    url_for,
+    make_response, url_for,
 )
 import flask_login
 
@@ -54,6 +55,7 @@ from .activity_rules import SCHOOL_YEARS, ActivityStatusMachine, RolePolicy
 from .participation import JOINED, ParticipationService
 from .feed import FeedService
 from .notifications import NotificationService, describe, record_mentions
+from .scheduling import CalendarFeed, CalendarService, ConflictChecker
 
 bp = Blueprint("main", __name__)
 
@@ -171,6 +173,11 @@ def _back(activity_id, errors, success=None):
     return redirect(url_for("main.activity", activity_id=activity_id))
 
 
+def _conflicts_for(activities):
+    """EXT-CAL-003: {activity id: what it clashes with}, for the card template."""
+    return ConflictChecker.for_user(flask_login.current_user, activities)
+
+
 def _activity_fields(form, files):
     """The fields a create or edit form posted, as model column names.
 
@@ -272,8 +279,12 @@ def index():
 
     for_you = FeedService.for_user(user, limit=4)
 
+    conflicts = _conflicts_for(
+        [*latest_activities, *my_activities, *(item.activity for item in for_you)])
+
     return render_template("main/index.html", latest_activities=latest_activities,
-                           my_activities=my_activities, for_you=for_you)
+                           my_activities=my_activities, for_you=for_you,
+                           conflicts=conflicts)
 
 
 # --- FR-PROF-001 profile -----------------------------------------------------
@@ -535,6 +546,17 @@ def activity(activity_id, forum_topic=None):
                 .order_by(model.Message.id.asc())
             ).scalars().all()
 
+    # EXT-CAL-003: the main event against the viewer's other plans.
+    conflicts = _conflicts_for([activity])
+
+    # EXT-CAL-001: the calendar is for members, like the board.
+    month_view = new_event = None
+    if RolePolicy.can(role, "view"):
+        month_view = CalendarService.month(activity, request.args.get("month"))
+        # A refused form comes back as query values, so nothing typed is lost.
+        new_event = {name: request.args.get(f"new_{name}", "")
+                     for name in ("title", "start", "end", "notes")}
+
     return render_template(
         "main/activity.html",
         activity=activity,
@@ -557,11 +579,121 @@ def activity(activity_id, forum_topic=None):
         forum_topics=forum_topics,
         active_topic=active_topic,
         active_forum_messages=active_forum_messages,
+        conflicts=conflicts,
+        month_view=month_view,
+        new_event=new_event,
         # FR-MESS-008: who the board's @ picker offers -- everyone in the
         # activity but the viewer, as notifications.find_mentions matches them.
         mention_names=[m.user.name for m in members
                        if m.user_id != user.id and m.user.name],
+        
     )
+
+
+# --- EXT-CAL-001 to 003 the activity calendar --------------------------------
+
+def _calendar(activity_id, **args):
+    return redirect(url_for("main.activity", activity_id=activity_id,
+                            _anchor="calendar", **args))
+
+
+# EXT-CAL-001 add a planning event, Admin and Editors; EXT-CAL-002 it then
+# appears in every member's calendar feed.
+@bp.route("/activity/<activity_id>/calendar/events", methods=["POST"])
+@flask_login.login_required
+def add_calendar_event(activity_id):
+    form = request.form
+    errors, event = CalendarService.add_event(
+        activity_id, flask_login.current_user, form.get("title"),
+        form.get("start_at"), form.get("end_at"), form.get("notes"))
+    if errors:
+        if NOT_FOUND in errors:
+            abort(404)
+        _flash_all(errors)
+        return _calendar(activity_id, new_title=form.get("title", ""),
+                         new_start=form.get("start_at", ""), new_end=form.get("end_at", ""),
+                         new_notes=form.get("notes", ""))
+
+    flash("Added to the calendar.", "success")
+    return _calendar(activity_id, month=event.start_at.strftime("%Y-%m"))
+
+
+@bp.route("/activity/<activity_id>/calendar/events/<event_id>/delete", methods=["POST"])
+@flask_login.login_required
+def delete_calendar_event(activity_id, event_id):
+    errors, _ = CalendarService.delete_event(activity_id, flask_login.current_user, event_id)
+    if errors and NOT_FOUND in errors:
+        abort(404)
+    if errors:
+        _flash_all(errors)
+    else:
+        flash("Removed from the calendar.", "success")
+    return _calendar(activity_id)
+
+
+# EXT-CAL-002 one activity as a download, for adding it to a calendar app
+# straight away. Planning events only for members, as on the page.
+@bp.route("/activity/<activity_id>/calendar.ics")
+@flask_login.login_required
+def activity_ics(activity_id):
+    activity = _visible_activity_or_404(activity_id)
+    member = RolePolicy.can(_role_in(activity, flask_login.current_user), "view")
+    response = make_response(CalendarFeed.for_activity(activity, include_planning=member))
+    response.mimetype = "text/calendar"
+    response.headers["Content-Disposition"] = 'attachment; filename="activity.ics"'
+    return response
+
+
+# EXT-CAL-002 the subscription feed. Public (auth.PUBLIC_ENDPOINTS), because
+# calendar apps fetch it with no session: the unguessable token is the
+# credential. A wrong or revoked token is a 404, like a missing activity.
+@bp.route("/calendar/<provider_id>/<token>.ics")
+def calendar_feed(provider_id, token):
+    user = CalendarFeed.user_for(provider_id, token)
+    if user is None:
+        abort(404)
+    response = make_response(CalendarFeed.for_user(user))
+    response.mimetype = "text/calendar"
+    response.headers["Content-Disposition"] = 'inline; filename="roammate.ics"'
+    response.headers["Cache-Control"] = "private, max-age=300"
+    return response
+
+
+@bp.route("/settings/calendar")
+@flask_login.login_required
+def calendar_settings():
+    feed_url = CalendarFeed.url(flask_login.current_user)
+    links = {}
+    if feed_url:
+        # webcal:// makes Apple Calendar and Outlook offer to subscribe;
+        # Google takes the same URL through its "add by URL" page.
+        webcal = "webcal://" + feed_url.split("://", 1)[1]
+        links = {"webcal": webcal,
+                 "google": "https://calendar.google.com/calendar/r?cid=" + quote(webcal, safe="")}
+    # Google and Outlook fetch the feed from their own servers, which cannot
+    # reach a dev server on this machine.
+    local = request.host.split(":")[0] in ("localhost", "127.0.0.1")
+    return render_template("main/calendar_settings.html", feed_url=feed_url,
+                           links=links, local=local)
+
+
+# EXT-CAL-002 turn the feed on or off, or replace its link.
+@bp.route("/settings/calendar", methods=["POST"])
+@flask_login.login_required
+def calendar_settings_post():
+    action = request.form.get("action")
+    user = flask_login.current_user
+    if action == "enable":
+        CalendarFeed.set(user, True)
+        flash("Your calendar link is ready.", "success")
+    elif action == "reset":
+        CalendarFeed.set(user, True, new_link=True)
+        flash("New link created. The old one no longer works, so re-subscribe "
+              "with this one.", "success")
+    elif action == "disable":
+        CalendarFeed.set(user, False)
+        flash("Calendar link turned off.", "success")
+    return redirect(url_for("main.calendar_settings"))
 
 
 # --- FR-PE-001 to 010 joining, requests and leaving --------------------------
@@ -909,8 +1041,16 @@ def browse_activities():
         activities_query.order_by(model.Activity.created_at.desc())
     ).scalars().all()
 
+    # EXT-CAL-003: flag clashes with the viewer's other plans, and drop them
+    # if asked.
+    conflicts = _conflicts_for(activities)
+    hide_conflicts = request.args.get("hide_conflicts") == "1"
+    if hide_conflicts:
+        activities = [a for a in activities if a.id not in conflicts]
+
     return render_template("main/browse_activities.html", activities=activities,
-                           activity_types=activity_types.all_types(), filters=request.args)
+                           activity_types=activity_types.all_types(), filters=request.args,
+                           conflicts=conflicts, hide_conflicts=hide_conflicts)
 
 # --- Notifications -----------------------------------------------------------
 
@@ -933,4 +1073,5 @@ def notifications():
 @flask_login.login_required
 def feed():
     items = FeedService.for_user(flask_login.current_user, limit=40)
-    return render_template("main/feed.html", items=items)
+    conflicts = _conflicts_for([item.activity for item in items])
+    return render_template("main/feed.html", items=items, conflicts=conflicts)

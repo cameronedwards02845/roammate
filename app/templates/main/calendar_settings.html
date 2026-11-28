@@ -1,0 +1,64 @@
+{# EXT-CAL-002: the private calendar feed. No sign-in to any calendar
+   service: the user's calendar app subscribes to this URL.
+   Expects: feed_url (None while off), links (webcal, google), local. #}
+{% extends 'base.html' %}
+
+{% block head %}
+<title>Calendar - RoamMate</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='css/activity.css') }}" />
+{% endblock %}
+
+{% block content %}
+<div class="page narrow">
+  <div class="page-head">
+    <h2>Your calendar</h2>
+  </div>
+
+  {% include 'main/_flashes.html' %}
+
+  <section class="panel stack">
+    <h3>Subscribe to your activities</h3>
+    <p>Get every activity you're in, and its planning events, in Google, Apple or Outlook Calendar.
+      Changes in RoamMate show up there automatically.</p>
+
+    {% if feed_url %}
+    <div class="field">
+      <label for="feed-url">Your private calendar link</label>
+      <input type="text" id="feed-url" readonly value="{{ feed_url }}" onclick="this.select()" />
+    </div>
+    <p class="muted">Anyone with this link can see your activities, so keep it to yourself.</p>
+
+    <div class="subscribe-actions">
+      <a class="button" href="{{ links.google }}" target="_blank" rel="noopener noreferrer">Add to Google Calendar</a>
+      <a class="button secondary" href="{{ links.webcal }}">Open in Apple Calendar or Outlook</a>
+    </div>
+
+    <p class="muted">Google refreshes subscribed calendars every few hours, so changes there can lag.
+      To add one activity straight away, use <strong>Add to my calendar (.ics)</strong> on its page.</p>
+
+    {% if local %}
+    <p class="calendar-notice">This server is running on your computer, so Google and Outlook can't reach the link.
+      Apple Calendar on this Mac can, and the per-activity .ics download works everywhere.</p>
+    {% endif %}
+
+    <form method="post" action="{{ url_for('main.calendar_settings_post') }}" class="subscribe-actions">
+      <button type="submit" name="action" value="reset" class="button secondary small"
+        onclick="return confirm('Make a new link? Calendars subscribed with the old one stop updating.');">Make a new link</button>
+      <button type="submit" name="action" value="disable" class="button secondary small">Turn off</button>
+    </form>
+    {% else %}
+    <form method="post" action="{{ url_for('main.calendar_settings_post') }}">
+      <button type="submit" name="action" value="enable" class="button">Create my calendar link</button>
+    </form>
+    {% endif %}
+  </section>
+
+  <section class="panel">
+    <h3>Clashes</h3>
+    <p class="muted">Activity cards are flagged when they overlap something you've already joined, or one of
+      its planning events. Only you see these flags.</p>
+  </section>
+
+  <p><a href="{{ url_for('auth.edit_profile') }}">&larr; Back to profile settings</a></p>
+</div>
+{% endblock %}

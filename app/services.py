@@ -289,5 +289,19 @@ class DataExportService:
                  "deleted": message.is_deleted}
                 for message in user.messages
             ],
+            # EXT-CAL: the calendar feed setting and the planning events they
+            # created. The feed URL itself is left out: it is a credential.
+            "calendar": {
+                "feed_enabled": bool(user.preference and user.preference.calendar_feed_enabled),
+                "events_created": [
+                    {"activity": event.activity.title, "title": event.title,
+                     "start_at": event.start_at.isoformat(), "end_at": event.end_at.isoformat(),
+                     "notes": event.notes}
+                    for event in db.session.execute(
+                        db.select(model.CalendarEvent)
+                        .where(model.CalendarEvent.created_by == user.id)
+                    ).scalars()
+                ],
+            },
         }
         return data

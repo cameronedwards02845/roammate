@@ -92,6 +92,10 @@
         <p><a href="{{ url_for('auth.export_data') }}">Download my data (JSON)</a></p>
         <p><a href="{{ url_for('auth.password_change') }}">Change password</a></p>
 
+        {# EXT-CAL-002 #}
+        <h3>Calendar</h3>
+        <p><a href="{{ url_for('main.calendar_settings') }}">Add your activities to Google, Apple or Outlook Calendar</a></p>
+
         <h3>Delete account</h3>
         <form action="{{ url_for('auth.delete_account') }}" method="post">
             <label for="confirm">Type DELETE to confirm</label>

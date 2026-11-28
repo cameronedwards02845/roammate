@@ -1,5 +1,7 @@
 {# FR-AD-004 card contents: image, title, start time, creator, description,
-   meeting point and destinations. Expects `activity`. #}
+   meeting point and destinations. Expects `activity`, and optionally
+   `conflicts`, {activity id: the viewer's plan it clashes with}
+   (EXT-CAL-003). #}
 <a class="card" href="{{ url_for('main.activity', activity_id=activity.id) }}">
   {# FR-ACE-001: no image means the standard placeholder. A block rather than
      model.DEFAULT_ACTIVITY_IMAGE, which is not in the repo yet. #}
@@ -13,6 +15,9 @@
     <p><span class="badge {{ activity.status }}">{{ activity.status | replace('_', ' ') | title }}</span>
       {% if activity.activity_type %}<span class="muted">{{ activity.activity_type.name }}</span>{% endif %}</p>
     <p>{{ activity.start_at.strftime('%a %b %d, %I:%M %p') }}</p>
+    {% if conflicts is defined and activity.id in conflicts %}
+    <p><span class="conflict-flag" title="Clashes with {{ conflicts[activity.id] }}">Clashes with {{ conflicts[activity.id] | truncate(40) }}</span></p>
+    {% endif %}
     <p class="muted">By {{ activity.creator_name }} &middot; from {{ activity.meeting_point }}</p>
     {% if activity.destinations %}
     <p class="muted">To {{ activity.destinations | map(attribute='text') | join(', ') }}</p>

@@ -7,6 +7,8 @@ The design doc's notification event table, which app/events.py publishes:
   JoinRequestDecided   in-app and email to the requester (FR-PE-002)
   WaitlistPromoted     in-app and email to the promoted user (FR-PE-010)
   UserMentioned        in-app to whoever was @mentioned (FR-MESS-008)
+  InviteCreated        email to the invited address, and in-app too when
+                       it belongs to an account here (FR-PE-011)
   ActivityCreated      in-app to the creator's followers (FR-PROF-006: what
                        the people you follow are doing)
 
@@ -43,6 +45,7 @@ JOIN_REQUESTED = "join_requested"
 REQUEST_DECIDED = "request_decided"
 WAITLIST_PROMOTED = "waitlist_promoted"
 MENTIONED = "mentioned"
+INVITED = "invited"
 
 EMAIL_MAX_AGE = timedelta(hours=1)
 RECENT_LIMIT = 50
@@ -191,7 +194,48 @@ def on_activity_created(event):
         _notify(follower, NEW_ACTIVITY, data, event)
 
 
+def on_invite_created(event):
+    """FR-PE-011: the invitation email. The link is rebuilt from the
+    invitation's id (invitations.token_for), so the token is never in the
+    outbox."""
+    from .invitations import live_problem, token_for
+
+    invitation = db.session.get(model.Invitation, event.payload["invitation_id"])
+    if invitation is None or invitation.email is None or live_problem(invitation):
+        return
+    activity, inviter = invitation.activity, invitation.inviter
+    inviter_name = inviter.name if inviter else "Someone"
+    link = _link("main.invite", token=token_for(invitation))
+
+    # Someone already here also sees it in the tab. Matched within the
+    # inviter's university: an account elsewhere cannot accept it anyway.
+    account = db.session.execute(
+        db.select(model.User).where(db.func.lower(model.User.email) == invitation.email,
+                                    model.User.university_id == activity.university_id)
+    ).scalar_one_or_none()
+    if account is not None:
+        db.session.add(model.Notification(
+            user_id=account.id, type=INVITED, created_at=event.created_at,
+            payload=_activity_data(activity, actor_id=invitation.invited_by,
+                                   actor_name=inviter_name, invitation_id=invitation.id)))
+
+    if not _fresh(event) or not link:
+        return
+    when = activity.start_at.strftime("%a %b %d, %I:%M %p")
+    body = (f"{inviter_name} invited you to {activity.title} on RoamMate.\n\n"
+            f"When: {when}\nMeeting at: {activity.meeting_point}\n\n"
+            f"{activity.description}\n\n"
+            f"Join here:\n{link}\n\n"
+            f"The invite works once, for this email address, until "
+            f"{invitation.expires_at.strftime('%b %d')}.\n")
+    try:
+        Mailer.send(invitation.email, f"{inviter_name} invited you to {activity.title}", body)
+    except Exception as error:
+        current_app.logger.warning("Invitation email for %s failed: %s", invitation.id, error)
+
+
 HANDLERS = {
+    events.INVITE_CREATED: on_invite_created,
     events.JOIN_REQUEST_CREATED: on_join_request_created,
     events.JOIN_REQUEST_DECIDED: on_join_request_decided,
     events.WAITLIST_PROMOTED: on_waitlist_promoted,
@@ -276,6 +320,11 @@ def describe(notification):
         return f"Your request to join {title} was declined", activity_link
     if kind == WAITLIST_PROMOTED:
         return f"A spot opened up: you're now in {title}", activity_link
+    if kind == INVITED:
+        from .invitations import token_for
+        invitation = db.session.get(model.Invitation, data.get("invitation_id") or "")
+        link = url_for("main.invite", token=token_for(invitation)) if invitation else activity_link
+        return f"{actor} invited you to {title}", link
     if kind == MENTIONED:
         link = (url_for("main.activity", activity_id=data["activity_id"],
                         forum_topic=data.get("topic"))

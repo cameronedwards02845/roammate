@@ -147,6 +147,7 @@ covers them with 49 tests and no app context.
 | FR-PE-001, 002 | Join, request, approve | `ParticipationService.join` / `request_to_join` / `decide_request` |
 | FR-PE-003…009 | Join eligibility | `activity_rules.EligibilityChecker`, applied by `ParticipationService` |
 | FR-PE-006, 010 | Leave, waitlist | `ParticipationService.leave`, `WaitlistService.promote` |
+| FR-PE-011 | Invite by email or shareable link | `InvitationService` in `app/invitations.py`; landing page `main.invite` |
 | FR-AUTH-013 | Filterable university dropdown | `app/universities.py`, `auth.university_options`, `static/js/signup2.js` |
 | FR-AUTH-014 | Email verification before access | Clerk; gated by `VERIFICATION_EXEMPT` in `auth.require_authentication` |
 | FR-AUTH-015 | Password complexity | `auth_password.*`, asserted by `scripts/check_clerk_config.py` |
@@ -207,6 +208,7 @@ What the files cover:
 | `test_session_contents.py` | everything cached in the Flask session stays JSON-serialisable |
 | `test_db_pool.py` | the pool survives Neon suspending an idle compute |
 | `test_notifications.py` | who hears about what, the emails, @mention matching, the tab and its badge |
+| `test_invitations.py` | email invites and shareable links: who can use them, how often, and what joining does |
 
 Two limits worth knowing before relying on the number:
 
@@ -362,6 +364,7 @@ in-app notifications (the bell in the header, `/notifications`) and emails:
 | Promoted off the waitlist (FR-PE-010) | that user | yes |
 | @mentioned on a message board (FR-MESS-008) | that member | no |
 | Someone you follow posts an activity (FR-PROF-006) | their accepted followers | no |
+| Invited to an activity (FR-PE-011) | the invited address, and that account if it exists here | yes |
 
 **Delivery happens at the end of the request** that published the event
 (`EventBus.dispatch_published`, an `after_request` hook), because nothing
@@ -387,6 +390,33 @@ delivering an old backlog fills the notifications tab without flooding
 inboxes. @mentions match `@First Last`, or `@First` when no other member
 shares that first name.
 
+## Invitations
+
+Admins and Editors invite from the activity page (FR-PE-011,
+`app/invitations.py`):
+
+- **By email**: up to 10 addresses at a time. Each gets a single-use link
+  that only the account with that address can accept, valid for 14 days.
+  Re-inviting an address replaces its earlier invite. Sending is
+  rate-limited, because each address is an email this server sends.
+- **Shareable link**: one live link per activity, reusable for 7 days, with
+  an optional use cap. "New link" and "Turn off" kill the old one.
+
+Accepting **skips approval** and nothing else: the age, gender,
+school-year and university rules still apply, and a full activity puts the
+invitee on the waitlist. Invites never cross universities; another
+university's link looks like a dead one.
+
+Opening a link never uses it. Chat apps fetch links to build previews, so
+only the Join button's POST does. Someone signed out is sent to sign up or
+log in with the invite kept in their session, and `main.index` brings them
+back to it.
+
+Tokens are stored only as hashes (NFR-SECU-007). Each token is an HMAC of
+the invitation id rather than random, so the shareable link can be shown to
+organizers again, and the invite email is built from the outbox without the
+token ever being written there.
+
 ## Known gaps
 
 - The rate limiter in `app/ratelimit.py` is in-process, so each worker keeps
@@ -394,7 +424,9 @@ shares that first name.
 - New messages reach other participants by polling every few seconds
   (FR-MESS-009), not over a WebSocket. The design's WebSocket plus Redis
   pub/sub is the path for scaling out.
-- Invitations (FR-PE-011) and message edit/delete have tables but no code.
+- Message edit/delete (FR-MESS-007) has columns but no code.
+- Invite tokens are derived from `SECRET_KEY`, so rotating it invalidates
+  every outstanding invite and shareable link.
 - Sending email inside the request adds the SMTP round trip to it (about a
   second for a join request). A worker draining the outbox would remove
   that.

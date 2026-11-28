@@ -81,9 +81,17 @@ def test_the_rls_migration_is_a_no_op_on_sqlite(migrated_app):
     assert len(tables - {"alembic_version"}) == 21
 
 
-def test_all_three_revisions_are_applied(migrated_app):
+def test_every_revision_is_applied(migrated_app):
     head = db.session.execute(db.text("select version_num from alembic_version")).scalar()
-    assert head == "fa7678e08668"
+    assert head == "3a289a315e23"
+
+
+def test_one_live_invite_link_per_activity_survives_the_migration(migrated_app):
+    """FR-PE-011: the partial unique index behind "at most one live link"."""
+    from sqlalchemy import inspect
+
+    indexes = inspect(db.engine).get_indexes("invitations")
+    assert any(i["name"] == "uq_invitation_live_link" and i["unique"] for i in indexes)
 
 
 def test_migrations_downgrade_cleanly(tmp_path):

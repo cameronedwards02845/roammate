@@ -35,8 +35,9 @@ def test_the_migrations_apply_cleanly(migrated_app):
 
     tables = set(inspect(db.engine).get_table_names())
     assert "alembic_version" in tables
-    # The design doc's 21 tables, plus Alembic's own.
-    assert len(tables - {"alembic_version"}) == 21
+    # The design doc's 21 tables and the calendar table, plus Alembic's own.
+    assert len(tables - {"alembic_version"}) == 22
+    assert "calendar_events" in tables
 
 
 def test_no_model_change_is_missing_a_migration(migrated_app):
@@ -78,7 +79,7 @@ def test_the_rls_migration_is_a_no_op_on_sqlite(migrated_app):
 
     # It applied cleanly (the fixture ran upgrade) and created no extra tables.
     tables = set(inspect(db.engine).get_table_names())
-    assert len(tables - {"alembic_version"}) == 21
+    assert len(tables - {"alembic_version"}) == 22
 
 
 def test_every_revision_is_applied(migrated_app):

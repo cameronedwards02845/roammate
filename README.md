@@ -87,7 +87,51 @@ Three things worth knowing about those values:
   `npx -y clerk@latest users create --email <you>+clerk_test@example.com ...`
   and use verification code `424242`.
 
-## Requirement traceability in the code
+## Activity calendars
+
+Activity calendars, calendar feeds and clash flags are in
+`app/scheduling.py`, tagged `EXT-CAL-001`…`003` since they go beyond the
+SRS (`grep -rn "EXT-CAL" app/`).
+
+| | Feature | Where |
+|---|---|---|
+| EXT-CAL-001 | Calendar on the activity page: the activity plus planning events added by Admin/Editors | `CalendarService`; `model.CalendarEvent`; panel in `activity.html` |
+| EXT-CAL-002 | A private subscription feed of every activity you're in, and a one-off `.ics` download per activity | `CalendarFeed`; `app/ics.py`; `/settings/calendar` |
+| EXT-CAL-003 | Clash flags on activity cards, and "Hide clashes with my plans" on browse | `ConflictChecker` |
+
+**No OAuth.** Google, Apple and Outlook all subscribe to an iCalendar URL,
+so there is no Google Cloud project, no consent screen and no app
+verification, and it works with every calendar app. The feed URL is the
+credential, since calendar apps fetch it with no session. Its token is an
+HMAC of the user id and `user_preferences.calendar_feed_version`, so nothing
+secret is stored. "Make a new link" and "Turn off" both bump the version,
+which kills every earlier URL. Rotating `SECRET_KEY` invalidates every
+feed link, so users would need to subscribe again.
+
+The feed route is public (`auth.PUBLIC_ENDPOINTS`) and keyed by the Clerk
+user id. That is the identity row-level security scopes by, so the lookup
+can see the one user the URL names, and nothing is returned unless the token
+checks out.
+
+**Clashes** are checked against what RoamMate already knows: the
+activities you're in and their planning events. They cost no external
+call and are always current.
+
+Things to know for a demo:
+
+- **Google refreshes subscribed calendars every few hours**, and on its own
+  schedule. To show an activity landing in a calendar on the spot, use
+  **Add to my calendar (.ics)** on the activity page, which imports
+  immediately.
+- **Google and Outlook fetch the feed from their own servers**, so they
+  can't reach `localhost`. Apple Calendar on the same machine can. A
+  subscription to Google needs the deployed site; the settings page says so
+  when it is served from localhost.
+- `CALENDAR_TIMEZONE` (default `America/New_York`): activity times are
+  wall-clock with no zone, and the feed sends UTC, so this sets the
+  conversion.
+
+## Requirement traceability in the code## Requirement traceability in the code
 
 Every module tags the SRS requirements it implements inline, so a requirement
 can be traced to code with grep rather than by reading:
@@ -209,6 +253,9 @@ What the files cover:
 | `test_db_pool.py` | the pool survives Neon suspending an idle compute |
 | `test_notifications.py` | who hears about what, the emails, @mention matching, the tab and its badge |
 | `test_invitations.py` | email invites and shareable links: who can use them, how often, and what joining does |
+| `test_message_edit_delete.py` | FR-MESS-007: editing and deleting your own messages, scrubbing deleted text, other boards catching up |
+| `test_ics.py` | iCalendar output: escaping, line folding, UTC times |
+| `test_calendar.py` | EXT-CAL-001…003: planning events, the feed and its revocation, downloads, clashes |
 
 Two limits worth knowing before relying on the number:
 
@@ -352,6 +399,23 @@ neon checkout dev --create    # create, pin in .neon, pull its env
 `neon checkout production` switches back. See the `neon-postgres-branches`
 skill in `.claude/skills/`.
 
+## Editing and deleting messages
+
+Authors can edit or delete their own messages while still in the activity
+(FR-MESS-007, `app/messaging.py`):
+
+- **Edits** follow the posting rules (1–500 characters) and show
+  "(edited)". Editing in a new @mention notifies that person; nobody is
+  notified twice.
+- **Deleting** asks for confirmation first, then leaves "Message deleted by
+  author". The text is overwritten, not just hidden, so it can't be read
+  back through the board, the data export or a mention notification's
+  excerpt. The body can't be emptied, because `ck_message_body_length`
+  requires at least one character.
+
+Other open boards catch up within a poll: each poll also returns messages
+edited or deleted since the previous one (`since`, the server's own `now`).
+
 ## Notifications and email
 
 `app/notifications.py` subscribes to the outbox and turns events into
@@ -427,6 +491,7 @@ token ever being written there.
 - Message edit/delete (FR-MESS-007) has columns but no code.
 - Invite tokens are derived from `SECRET_KEY`, so rotating it invalidates
   every outstanding invite and shareable link.
+- Invitations (FR-PE-011) have a table but no code.
 - Sending email inside the request adds the SMTP round trip to it (about a
   second for a join request). A worker draining the outbox would remove
   that.
@@ -438,6 +503,11 @@ token ever being written there.
   SQLite. See the limits under "Tests".
 - Message timestamps display in UTC, while activity times are the
   wall-clock time the creator typed.
+- One `CALENDAR_TIMEZONE` for the whole deployment, the same limitation
+  activity times already have.
+- Clash flags only know about RoamMate plans, not the rest of someone's
+  calendar. Reading their real calendar needs Google OAuth, which needs
+  Google's app verification before the public can use it.
 - Uploaded images are written into `app/static/resources/` and are not
   gitignored, so test uploads show up in `git status`.
 - `roammate.js`, `resources/logo.png`, `logo-full.png` and the default

@@ -173,7 +173,7 @@ def on_user_mentioned(event):
         else message.body[:EXCERPT_LENGTH - 1] + "…"
     _notify(user, MENTIONED, _activity_data(
         topic.activity, actor_id=message.author_id, actor_name=message.author_name,
-        topic=topic.name, excerpt=excerpt), event)
+        topic=topic.name, excerpt=excerpt, message_id=message.id), event)
 
 
 def on_activity_created(event):
@@ -279,7 +279,12 @@ def find_mentions(body, members):
 
 
 def record_mentions(message, activity, author):
-    """Store a message's mentions and publish UserMentioned for each.
+    """Bring a message's mentions in line with its body, when it is posted
+    and again when it is edited (FR-MESS-007). Returns the newly mentioned.
+
+    Only someone newly mentioned is notified, so an edit never notifies the
+    same person twice; anyone no longer mentioned loses the row, though a
+    notification already delivered stays.
 
     Only members can be mentioned -- the board is members-only (FR-MESS-004),
     so nobody else could read it -- and never the author themselves. Joins
@@ -287,12 +292,39 @@ def record_mentions(message, activity, author):
     """
     members = [(m.user_id, m.user.first_name, m.user.last_name)
                for m in activity.memberships if m.user_id != author.id]
-    mentioned = find_mentions(message.body, members)
-    for user_id in mentioned:
+    mentioned = set(find_mentions(message.body, members))
+    existing = {row.user_id: row for row in message.mentions}
+
+    for user_id, row in existing.items():
+        if user_id not in mentioned:
+            message.mentions.remove(row)
+    added = [user_id for user_id in mentioned if user_id not in existing]
+    for user_id in added:
         message.mentions.append(model.MessageMention(user_id=user_id))
         EventBus.publish(events.USER_MENTIONED, message_id=message.id,
                          user_id=user_id, activity_id=activity.id)
-    return mentioned
+    return added
+
+
+def forget_message(message):
+    """FR-MESS-007: a deleted message's text leaves the notifications tab too.
+
+    Mention notifications carry an excerpt; this blanks it on every one
+    that came from this message. Joins the caller's transaction.
+    """
+    recipients = [row.user_id for row in message.mentions]
+    if not recipients:
+        return
+    notifications = db.session.execute(
+        db.select(model.Notification).where(
+            model.Notification.user_id.in_(recipients),
+            model.Notification.type == MENTIONED)
+    ).scalars().all()
+    for notification in notifications:
+        payload = notification.payload or {}
+        if payload.get("message_id") == message.id and payload.get("excerpt"):
+            # A new dict, so the JSON column registers the change.
+            notification.payload = {**payload, "excerpt": None}
 
 
 # --- the notifications tab ----------------------------------------------------

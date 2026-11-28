@@ -39,7 +39,8 @@
           {% endif %}
           <dt>When</dt>
           <dd>{{ activity.start_at.strftime('%a %b %d %Y, %I:%M %p') }} &ndash;
-            {{ activity.end_at.strftime('%a %b %d, %I:%M %p') }}{{ lock('dates') }}</dd>
+            {{ activity.end_at.strftime('%a %b %d, %I:%M %p') }}{{ lock('dates') }}
+            {% if activity.id in conflicts %}<span class="conflict-flag">Clashes with {{ conflicts[activity.id] }}</span>{% endif %}</dd>
           <dt>Meet at</dt><dd>{{ activity.meeting_point }}{{ lock('meeting_point') }}</dd>
           {% if activity.destinations %}
           <dt>Going to</dt>
@@ -65,6 +66,100 @@
           <dt>Created by</dt><dd>{{ activity.creator_name }}</dd>
         </dl>
       </section>
+
+      {# EXT-CAL-001, 002: the activity calendar, members only. Every
+         control here is a plain form or link, so it works without script. #}
+      {% if month_view %}
+      <section class="panel" id="calendar">
+        <div class="calendar-head">
+          <h3>Calendar</h3>
+          <nav class="calendar-nav" aria-label="Month">
+            <a class="button secondary small" href="{{ url_for('main.activity', activity_id=activity.id, month=month_view.previous, _anchor='calendar') }}" aria-label="Previous month">&larr;</a>
+            <span class="calendar-month">{{ month_view.label }}</span>
+            <a class="button secondary small" href="{{ url_for('main.activity', activity_id=activity.id, month=month_view.next, _anchor='calendar') }}" aria-label="Next month">&rarr;</a>
+          </nav>
+        </div>
+
+        <table class="calendar-grid">
+          <thead>
+            <tr>{% for name in ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] %}<th scope="col">{{ name }}</th>{% endfor %}</tr>
+          </thead>
+          <tbody>
+            {% for week in month_view.weeks %}
+            <tr>
+              {% for day in week %}
+              <td class="{{ 'outside' if not day.in_month }} {{ 'today' if day.today }}">
+                <span class="day-number">{{ day.date.day }}</span>
+                {% for item in day.items %}
+                <span class="calendar-item {{ item.kind }}" title="{{ item.title }}, {{ item.start.strftime('%b %d %I:%M %p') }}">
+                  {% if item.start.date() == day.date %}{{ item.start.strftime('%I:%M%p').lstrip('0') | lower }} {% endif %}{{ item.title }}
+                </span>
+                {% endfor %}
+              </td>
+              {% endfor %}
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        <p class="calendar-legend muted">
+          <span class="calendar-item main">Activity</span>
+          <span class="calendar-item event">Planning</span>
+        </p>
+
+        {% if activity.calendar_events %}
+        <h4>Planning events</h4>
+        <ul class="event-list">
+          {% for event in activity.calendar_events %}
+          <li>
+            <div>
+              <strong>{{ event.title }}</strong>
+              <div class="muted">{{ event.start_at.strftime('%a %b %d, %I:%M %p') }} &ndash; {{ event.end_at.strftime('%a %b %d, %I:%M %p') }}</div>
+              {% if event.notes %}<div>{{ event.notes }}</div>{% endif %}
+            </div>
+            {% if can('schedule_event') and not terminal %}
+            <form class="inline-form" method="post"
+              action="{{ url_for('main.delete_calendar_event', activity_id=activity.id, event_id=event.id) }}"
+              onsubmit="return confirm('Remove this event? It also comes out of members’ subscribed calendars.');">
+              <button type="submit" class="button secondary small">Remove</button>
+            </form>
+            {% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+
+        {% if can('schedule_event') and not terminal %}
+        <details class="calendar-tool" {% if new_event.start or new_event.title %}open{% endif %}>
+          <summary>Add a planning event</summary>
+          <form class="form-grid" method="post" action="{{ url_for('main.add_calendar_event', activity_id=activity.id) }}">
+            <div class="field wide">
+              <label for="event-title">Title</label>
+              <input type="text" id="event-title" name="title" maxlength="200" required value="{{ new_event.title }}" />
+            </div>
+            <div class="field">
+              <label for="event-start">Starts</label>
+              <input type="datetime-local" id="event-start" name="start_at" required value="{{ new_event.start }}" />
+            </div>
+            <div class="field">
+              <label for="event-end">Ends</label>
+              <input type="datetime-local" id="event-end" name="end_at" required value="{{ new_event.end }}" />
+            </div>
+            <div class="field wide">
+              <label for="event-notes">Notes <span class="muted">(optional)</span></label>
+              <textarea id="event-notes" name="notes" maxlength="500">{{ new_event.notes }}</textarea>
+            </div>
+            <div class="wide"><button type="submit" class="button">Add to calendar</button></div>
+          </form>
+        </details>
+        {% endif %}
+
+        <p class="muted calendar-footer">
+          <a href="{{ url_for('main.activity_ics', activity_id=activity.id) }}">Add to my calendar (.ics)</a>
+          &middot;
+          <a href="{{ url_for('main.calendar_settings') }}">Subscribe to all my activities</a>
+        </p>
+      </section>
+      {% endif %}
 
       {# FR-MESS-001 to 006: participants only. #}
       {% if can('view') %}

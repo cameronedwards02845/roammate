@@ -87,7 +87,51 @@ Three things worth knowing about those values:
   `npx -y clerk@latest users create --email <you>+clerk_test@example.com ...`
   and use verification code `424242`.
 
-## Requirement traceability in the code
+## Activity calendars
+
+Activity calendars, calendar feeds and clash flags are in
+`app/scheduling.py`, tagged `EXT-CAL-001`…`003` since they go beyond the
+SRS (`grep -rn "EXT-CAL" app/`).
+
+| | Feature | Where |
+|---|---|---|
+| EXT-CAL-001 | Calendar on the activity page: the activity plus planning events added by Admin/Editors | `CalendarService`; `model.CalendarEvent`; panel in `activity.html` |
+| EXT-CAL-002 | A private subscription feed of every activity you're in, and a one-off `.ics` download per activity | `CalendarFeed`; `app/ics.py`; `/settings/calendar` |
+| EXT-CAL-003 | Clash flags on activity cards, and "Hide clashes with my plans" on browse | `ConflictChecker` |
+
+**No OAuth.** Google, Apple and Outlook all subscribe to an iCalendar URL,
+so there is no Google Cloud project, no consent screen and no app
+verification, and it works with every calendar app. The feed URL is the
+credential, since calendar apps fetch it with no session. Its token is an
+HMAC of the user id and `user_preferences.calendar_feed_version`, so nothing
+secret is stored. "Make a new link" and "Turn off" both bump the version,
+which kills every earlier URL. Rotating `SECRET_KEY` invalidates every
+feed link, so users would need to subscribe again.
+
+The feed route is public (`auth.PUBLIC_ENDPOINTS`) and keyed by the Clerk
+user id. That is the identity row-level security scopes by, so the lookup
+can see the one user the URL names, and nothing is returned unless the token
+checks out.
+
+**Clashes** are checked against what RoamMate already knows: the
+activities you're in and their planning events. They cost no external
+call and are always current.
+
+Things to know for a demo:
+
+- **Google refreshes subscribed calendars every few hours**, and on its own
+  schedule. To show an activity landing in a calendar on the spot, use
+  **Add to my calendar (.ics)** on the activity page, which imports
+  immediately.
+- **Google and Outlook fetch the feed from their own servers**, so they
+  can't reach `localhost`. Apple Calendar on the same machine can. A
+  subscription to Google needs the deployed site; the settings page says so
+  when it is served from localhost.
+- `CALENDAR_TIMEZONE` (default `America/New_York`): activity times are
+  wall-clock with no zone, and the feed sends UTC, so this sets the
+  conversion.
+
+## Requirement traceability in the code## Requirement traceability in the code
 
 Every module tags the SRS requirements it implements inline, so a requirement
 can be traced to code with grep rather than by reading:
@@ -206,6 +250,8 @@ What the files cover:
 | `test_rls_scope.py` | the RLS identity is in force for every transaction of a request |
 | `test_session_contents.py` | everything cached in the Flask session stays JSON-serialisable |
 | `test_db_pool.py` | the pool survives Neon suspending an idle compute |
+| `test_ics.py` | iCalendar output: escaping, line folding, UTC times |
+| `test_calendar.py` | EXT-CAL-001…003: planning events, the feed and its revocation, downloads, clashes |
 
 Two limits worth knowing before relying on the number:
 
@@ -364,6 +410,11 @@ skill in `.claude/skills/`.
   SQLite. See the limits under "Tests".
 - Message timestamps display in UTC, while activity times are the
   wall-clock time the creator typed.
+- One `CALENDAR_TIMEZONE` for the whole deployment, the same limitation
+  activity times already have.
+- Clash flags only know about RoamMate plans, not the rest of someone's
+  calendar. Reading their real calendar needs Google OAuth, which needs
+  Google's app verification before the public can use it.
 - Uploaded images are written into `app/static/resources/` and are not
   gitignored, so test uploads show up in `git status`.
 - `roammate.js`, `resources/logo.png`, `logo-full.png` and the default

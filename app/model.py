@@ -1,6 +1,7 @@
 """The PostgreSQL schema from the design doc's Data Design section.
 
-All 21 tables, with the constraints the design states. Business invariants the
+All 21 tables, with the constraints the design states, plus the calendar
+table (CalendarEvent) that app/scheduling.py adds beyond it. Business invariants the
 database can check are enforced here as well as in the services, so a service
 bug cannot corrupt a seat count or create a second admin (NFR-REL-005).
 
@@ -222,6 +223,15 @@ class UserPreference(db.Model):
     min_year = db.Column(db.String(40))
     max_year = db.Column(db.String(40))
     interests = db.Column(db.Text)
+
+    # EXT-CAL-002 (app/scheduling.py): the private calendar feed. Off until
+    # the user turns it on. The feed URL's token is derived from the version
+    # rather than stored, so bumping the version kills every earlier URL --
+    # which is how both "reset link" and "turn off" revoke a leaked one.
+    calendar_feed_enabled = db.Column(db.Boolean, default=False, server_default=db.false(),
+                                      nullable=False)
+    calendar_feed_version = db.Column(db.Integer, default=0, server_default="0",
+                                      nullable=False)
 
     user = db.relationship("User", backref=db.backref("preference", uselist=False, passive_deletes=True))
 
@@ -454,6 +464,44 @@ class FinalizedField(db.Model):
 
     activity = db.relationship(
         "Activity", backref=db.backref("finalized_fields", cascade="all, delete-orphan"))
+
+
+class CalendarEvent(db.Model):
+    """EXT-CAL-001: a planning event on an activity's calendar.
+
+    The activity's own start_at..end_at is the main event and is not stored
+    again here; these are the extra dates around it (a packing meetup, a
+    booking deadline). Times are wall-clock in CALENDAR_TIMEZONE, the same
+    convention as Activity.start_at.
+    """
+
+    __tablename__ = "calendar_events"
+    __table_args__ = (
+        CheckConstraint("end_at > start_at", name="ck_calendar_event_end_after_start"),
+        CheckConstraint(
+            f"notes IS NULL OR length(notes) <= {MAX_DESCRIPTION_LENGTH}",
+            name="ck_calendar_event_notes_length",
+        ),
+        Index("ix_calendar_event_activity_start", "activity_id", "start_at"),
+    )
+
+    id = _uuid_pk()
+    activity_id = db.Column(db.String(36), db.ForeignKey("activities.id", ondelete="CASCADE"),
+                            nullable=False)
+    title = db.Column(db.String(200), nullable=False)
+    notes = db.Column(db.String(MAX_DESCRIPTION_LENGTH))
+    start_at = db.Column(db.DateTime(timezone=True), nullable=False)
+    end_at = db.Column(db.DateTime(timezone=True), nullable=False)
+    created_by = db.Column(db.String(36),
+                           db.ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = db.Column(db.DateTime(timezone=True), default=utcnow, nullable=False)
+
+    activity = db.relationship(
+        "Activity",
+        backref=db.backref("calendar_events", order_by="CalendarEvent.start_at",
+                           cascade="all, delete-orphan"),
+    )
+    creator = db.relationship("User", foreign_keys=[created_by])
 
 
 # --- Participation (design Figure 18) ----------------------------------------

@@ -1,6 +1,9 @@
 {# FR-AD-002 browse joinable activities with filters; FR-AD-003 the age
    filter uses the viewer's own age, applied in main.browse_activities.
-   Expects: activities, activity_types, filters (the request's query string). #}
+   EXT-CAL-003: cards flag clashes with the viewer's other plans, and
+   hide_conflicts drops them.
+   Expects: activities, activity_types, filters (the request's query string),
+   conflicts, hide_conflicts. #}
 {% extends 'base.html' %}
 
 {% block head %}
@@ -48,6 +51,12 @@
     <div class="field">
       <label for="destination">Destination</label>
       <input type="text" id="destination" name="destination" value="{{ filters.get('destination', '') }}" />
+    </div>
+    <div class="field">
+      <label class="check-label">
+        <input type="checkbox" name="hide_conflicts" value="1" {% if hide_conflicts %}checked{% endif %} />
+        Hide clashes with my plans
+      </label>
     </div>
     <button type="submit" class="button">Filter</button>
     <a class="button secondary" href="{{ url_for('main.browse_activities') }}">Clear</a>

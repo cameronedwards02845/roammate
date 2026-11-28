@@ -56,6 +56,12 @@ def create_app(test_config=None):
             if party.strip()
         ],
 
+        # EXT-CAL-002: activity times are wall-clock times with no zone, and
+        # the calendar feed sends UTC, so this is the zone they are converted
+        # from. One zone for the whole deployment; see the GAP in
+        # app/scheduling.py.
+        CALENDAR_TIMEZONE=os.environ.get("CALENDAR_TIMEZONE", "America/New_York"),
+
         # Our own cookie carries no credentials -- only the cached `sid`/`uni`
         # context from the Clerk session. FR-AUTH-008's 30 days is a Clerk
         # session setting; this keeps our cache from outliving it.

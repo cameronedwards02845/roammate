@@ -32,6 +32,7 @@
                 </svg>
             </div>
         {% endif %}
+        <h2>{{ user.name }}</h2>
         {% if not user.is_deleted %}
         <p>{{ user.school_year }}{% if user.university_name %} at {{ user.university_name }}{% endif %}</p>
         {% if user.age %}<p>Age {{ user.age }}</p>{% endif %}

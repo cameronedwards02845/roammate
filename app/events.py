@@ -26,14 +26,20 @@ EmailVerificationRequested and PasswordChangeRequested are in the design's
 table too, but Clerk sends both emails itself (FR-AUTH-014), so nothing here
 publishes them.
 
-Nothing subscribes yet. An event whose type has no subscriber stays
-unprocessed rather than being marked done, so the Notification module will
-receive everything published before it existed.
+app/notifications.py subscribes to the events that tell someone something.
+An event whose type has no subscriber (ActivityCreated's topic creation,
+MemberLeft) stays unprocessed rather than being marked done, so a module
+added later still receives everything published before it existed.
+
+Delivery runs at the end of the request that published the event
+(dispatch_published, registered in create_app), because no worker process
+runs alongside the deployment. `flask dispatch-events` retries whatever that
+left behind.
 """
 
 from datetime import timedelta, timezone
 
-from flask import current_app
+from flask import current_app, g, has_app_context
 
 from . import db
 from . import model
@@ -82,6 +88,11 @@ class EventBus:
 
         event = model.OutboxEvent(type=event_type, payload=payload)
         db.session.add(event)
+        # Remembered so the end of this request can deliver it. The id is a
+        # client-side default, so it exists before the flush.
+        if has_app_context():
+            event.id = event.id or model.new_uuid()
+            g.setdefault("published_events", []).append(event.id)
         return event
 
     @classmethod
@@ -110,7 +121,21 @@ class EventBus:
         return _as_utc(event.created_at) + RETRY_BASE * (2 ** event.attempts - 1) <= now
 
     @classmethod
-    def dispatch_pending(cls, limit=100):
+    def dispatch_published(cls):
+        """Deliver the events this request published, after its commit.
+
+        Only these, not everything pending: the request's row-level security
+        scope is the requester's university, so another university's events
+        would look like they reference nothing. Events from a rolled-back
+        transaction never reached the table and are simply not found.
+        """
+        published = g.pop("published_events", None)
+        if not published:
+            return 0
+        return cls.dispatch_pending(only=published)
+
+    @classmethod
+    def dispatch_pending(cls, limit=100, only=None):
         """Deliver due, unprocessed events to their subscribers. Returns how
         many were delivered.
 
@@ -125,14 +150,17 @@ class EventBus:
             return 0
 
         now = model.utcnow()
-        candidates = db.session.execute(
+        query = (
             db.select(model.OutboxEvent)
             .where(model.OutboxEvent.processed_at.is_(None),
                    model.OutboxEvent.attempts < MAX_ATTEMPTS,
                    model.OutboxEvent.type.in_(subscribed))
             .order_by(model.OutboxEvent.created_at)
             .limit(limit)
-        ).scalars().all()
+        )
+        if only is not None:
+            query = query.where(model.OutboxEvent.id.in_(only))
+        candidates = db.session.execute(query).scalars().all()
         due = [event.id for event in candidates if cls._due(event, now)]
         db.session.rollback()
 

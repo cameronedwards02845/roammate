@@ -1,0 +1,41 @@
+{# The design's notification event table, in-app half
+   (app/notifications.py). Expects rows: (notification, text, link, unread),
+   newest first. What was unread on arrival is highlighted; the view has
+   already marked it read for next time. #}
+{% extends 'base.html' %}
+
+{% block head %}
+<title>Notifications - RoamMate</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='css/activity.css') }}" />
+{% endblock %}
+
+{% block content %}
+<div class="page narrow">
+  <div class="page-head">
+    <h2>Notifications</h2>
+  </div>
+
+  {% include 'main/_flashes.html' %}
+
+  {% if rows %}
+  <ul class="panel notification-list">
+    {% for notification, text, link, unread in rows %}
+    <li class="{{ 'unread' if unread }}">
+      {% if link %}<a href="{{ link }}">{{ text }}</a>{% else %}<span>{{ text }}</span>{% endif %}
+      {% if notification.type == 'mentioned' and notification.payload.excerpt %}
+      <div class="excerpt">“{{ notification.payload.excerpt }}”</div>
+      {% elif notification.type == 'join_requested' and notification.payload.message %}
+      <div class="excerpt">“{{ notification.payload.message }}”</div>
+      {% endif %}
+      <div class="muted when">{{ notification.created_at.strftime('%b %d, %I:%M %p') }}</div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <section class="panel">
+    <p class="muted">Nothing yet. You'll hear here when someone asks to join your activity, answers your
+      request, mentions you on a board, or posts a new activity you might like.</p>
+  </section>
+  {% endif %}
+</div>
+{% endblock %}

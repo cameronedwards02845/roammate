@@ -94,9 +94,13 @@
 
         <form class="stack" method="post" action="{{ url_for('main.new_message', activity_id=activity.id) }}" id="message-form">
           <input type="hidden" name="forum_topic" value="{{ active_topic.name if active_topic else 'Main' }}" />
-          <div class="field">
-            <label for="message-content">Message</label>
-            <textarea id="message-content" name="message-content" maxlength="500" required></textarea>
+          <div class="field mention-field">
+            <label for="message-content">Message <span class="muted">(type @ to mention someone)</span></label>
+            <textarea id="message-content" name="message-content" maxlength="500" required
+              aria-autocomplete="list" aria-controls="mention-list" aria-expanded="false"></textarea>
+            {# FR-MESS-008: filled and shown by js/mentions.js while an @name is
+               being typed. #}
+            <ul class="mention-list" id="mention-list" role="listbox" aria-label="Mention someone" hidden></ul>
           </div>
           <div class="field">
             <label for="new_forum_topic">Or start a new topic <span class="muted">(optional)</span></label>
@@ -266,5 +270,11 @@
 {% block scripts %}
 {% if can('view') and active_topic %}
 <script src="{{ url_for('static', filename='js/messages.js') }}"></script>
+{% endif %}
+{% if can('view') %}
+{# JSON in a non-executable block, read with JSON.parse: names are user text
+   and are never interpolated into script. #}
+<script type="application/json" id="mention-members">{{ mention_names | tojson }}</script>
+<script src="{{ url_for('static', filename='js/mentions.js') }}"></script>
 {% endif %}
 {% endblock %}

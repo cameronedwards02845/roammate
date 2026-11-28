@@ -56,6 +56,15 @@ def create_app(test_config=None):
             if party.strip()
         ],
 
+        # Application email (app/mailer.py). With MAIL_SERVER unset, emails
+        # are written to the log instead of sent.
+        MAIL_SERVER=os.environ.get("MAIL_SERVER"),
+        MAIL_PORT=int(os.environ.get("MAIL_PORT") or 587),
+        MAIL_USERNAME=os.environ.get("MAIL_USERNAME"),
+        MAIL_PASSWORD=os.environ.get("MAIL_PASSWORD"),
+        MAIL_FROM=os.environ.get("MAIL_FROM"),
+        MAIL_USE_TLS=os.environ.get("MAIL_USE_TLS", "1") != "0",
+
         # Our own cookie carries no credentials -- only the cached `sid`/`uni`
         # context from the Clerk session. FR-AUTH-008's 30 days is a Clerk
         # session setting; this keeps our cache from outliving it.
@@ -106,10 +115,12 @@ def create_app(test_config=None):
     login_manager.login_view = "auth.signup"
 
     from . import model  # noqa: F401  (registers the mappings before create_all)
-    from . import auth, main, providers
+    from . import auth, main, notifications, providers
+    from .events import EventBus
     from .services import AuthService
 
     providers.register_provider(app)
+    notifications.register()
 
     # Identity comes from Clerk's session cookie on every request rather than
     # from a login cookie of our own, so this is a request loader, not a
@@ -130,6 +141,28 @@ def create_app(test_config=None):
             "clerk_enabled": enabled,
             "clerk_problem": message,
         }
+
+    @app.context_processor
+    def notification_context():
+        """The header's unread badge, on every signed-in page."""
+        user = flask_login.current_user
+        if not user.is_authenticated:
+            return {}
+        return {"unread_notifications": notifications.NotificationService.unread_count(user)}
+
+    @app.after_request
+    def deliver_events(response):
+        """NFR-REL-004: deliver what this request published, now that it has
+        committed. No worker runs alongside the deployment, so this is what
+        makes a join request reach the organizers straight away. A delivery
+        failure never changes the response: the event stays in the outbox
+        for `flask dispatch-events` to retry."""
+        try:
+            EventBus.dispatch_published()
+        except Exception:
+            app.logger.exception("Event delivery failed")
+            db.session.rollback()
+        return response
 
     app.register_blueprint(auth.bp)
     app.register_blueprint(main.bp)

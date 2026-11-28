@@ -206,6 +206,7 @@ What the files cover:
 | `test_rls_scope.py` | the RLS identity is in force for every transaction of a request |
 | `test_session_contents.py` | everything cached in the Flask session stays JSON-serialisable |
 | `test_db_pool.py` | the pool survives Neon suspending an idle compute |
+| `test_notifications.py` | who hears about what, the emails, @mention matching, the tab and its badge |
 
 Two limits worth knowing before relying on the number:
 
@@ -234,10 +235,10 @@ model change then fails on a database that already has the old tables.
 ```
 
 Services record domain events (`JoinRequestDecided`, `WaitlistPromoted`, …)
-in the `outbox_events` table in the same transaction as the change.
-`flask --app app dispatch-events` delivers them to subscribers. Nothing
-subscribes yet, so there is no need to run it; events stay queued for the
-Notification module.
+in the `outbox_events` table in the same transaction as the change. Each
+request delivers the events it published once it has committed (see
+"Notifications and email" below). `flask --app app dispatch-events` retries
+anything that failed.
 
 Always read the generated migration before applying it; autogenerate misses
 CHECK constraint changes and renames (it sees a rename as a drop plus an add,
@@ -349,6 +350,43 @@ neon checkout dev --create    # create, pin in .neon, pull its env
 `neon checkout production` switches back. See the `neon-postgres-branches`
 skill in `.claude/skills/`.
 
+## Notifications and email
+
+`app/notifications.py` subscribes to the outbox and turns events into
+in-app notifications (the bell in the header, `/notifications`) and emails:
+
+| Event | Who hears | Email? |
+|---|---|---|
+| Someone requests to join (FR-PE-002) | the Admin and Editors | yes |
+| A request is approved, denied, or closed/cancelled out (FR-PE-002) | the requester | yes |
+| Promoted off the waitlist (FR-PE-010) | that user | yes |
+| @mentioned on a message board (FR-MESS-008) | that member | no |
+| Someone you follow posts an activity (FR-PROF-006) | their accepted followers | no |
+
+**Delivery happens at the end of the request** that published the event
+(`EventBus.dispatch_published`, an `after_request` hook), because nothing
+runs alongside the deployment as a worker. It delivers only that request's
+own events: row-level security scopes the request to one university.
+
+**Email is SMTP** (`app/mailer.py`, standard library only), so any provider
+works: Gmail with an app password, or the SMTP endpoint of Resend,
+SendGrid, Mailgun or Postmark.
+
+```bash
+export MAIL_SERVER=smtp.gmail.com MAIL_PORT=587
+export MAIL_USERNAME=you@gmail.com MAIL_PASSWORD=<app password>
+export MAIL_FROM="RoamMate <you@gmail.com>"   # optional; defaults to MAIL_USERNAME
+```
+
+With `MAIL_SERVER` unset (local development, tests) each email is written
+to the log instead, so you can see what would have gone out.
+
+A failed send is logged, not retried, so a broken mail setup never stops
+in-app notifications. Emails go out only for events under an hour old, so
+delivering an old backlog fills the notifications tab without flooding
+inboxes. @mentions match `@First Last`, or `@First` when no other member
+shares that first name.
+
 ## Known gaps
 
 - The rate limiter in `app/ratelimit.py` is in-process, so each worker keeps
@@ -356,10 +394,14 @@ skill in `.claude/skills/`.
 - New messages reach other participants by polling every few seconds
   (FR-MESS-009), not over a WebSocket. The design's WebSocket plus Redis
   pub/sub is the path for scaling out.
-- Invitations (FR-PE-011), message edit/delete and @mentions have tables
-  but no code.
-- Nothing subscribes to the event outbox, so no in-app or email
-  notifications are delivered.
+- Invitations (FR-PE-011) and message edit/delete have tables but no code.
+- Sending email inside the request adds the SMTP round trip to it (about a
+  second for a join request). A worker draining the outbox would remove
+  that.
+- There is no per-user email opt-out yet.
+- `flask dispatch-events` connects as whatever `DATABASE_URL` names. Under
+  the RLS app role with no request identity it sees no rows, so run it with
+  the owner URL.
 - No test exercises a row-level security policy, because the suite runs on
   SQLite. See the limits under "Tests".
 - Message timestamps display in UTC, while activity times are the

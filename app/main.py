@@ -33,7 +33,7 @@ DESIGN DEVIATIONS that apply to this whole file:
 
 import os
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from flask import (
     Blueprint, abort, current_app, flash, jsonify, redirect, render_template, request,
@@ -53,6 +53,7 @@ from .activities import (
 from .activity_rules import SCHOOL_YEARS, ActivityStatusMachine, RolePolicy
 from .participation import JOINED, ParticipationService
 from .feed import FeedService
+from .messaging import MessageService
 from .notifications import NotificationService, describe, record_mentions
 
 bp = Blueprint("main", __name__)
@@ -561,6 +562,10 @@ def activity(activity_id, forum_topic=None):
         # activity but the viewer, as notifications.find_mentions matches them.
         mention_names=[m.user.name for m in members
                        if m.user_id != user.id and m.user.name],
+        # FR-MESS-007: the poller asks for changes since this page was made,
+        # and ?edit=<id> shows the edit form where the script is not running.
+        poll_since=model.utcnow().isoformat(),
+        editing_id=request.args.get("edit", type=int),
     )
 
 
@@ -637,8 +642,7 @@ def leave_activity(activity_id):
 # only; FR-MESS-003 and FR-MESS-005 topics.
 # FR-MESS-008 @mentions of other members are recorded and notified
 #   (notifications.record_mentions).
-# GAP (FR-MESS-007): no edit or delete with the "message deleted by author"
-#   placeholder. Message.deleted_at and Message.edited_at exist for it.
+# FR-MESS-007 edit and delete are MessageService's (app/messaging.py).
 # FR-MESS-009: answers JSON when asked, for the board's script.
 @bp.route("/activity/<activity_id>/message", methods=["POST"])
 @flask_login.login_required
@@ -702,13 +706,63 @@ def new_message(activity_id):
 
 
 def _message_json(message):
-    """FR-MESS-006 author and timestamp, as the board renders them."""
-    return {
+    """FR-MESS-006 author and timestamp, as the board renders them, plus
+    FR-MESS-007's edited and deleted marks. The edit and delete URLs are
+    only sent to the author, so the board shows the controls only to them."""
+    activity_id = message.topic.activity_id
+    data = {
         "id": message.id,
         "author_name": message.author_name,
         "body": message.body,
         "created_at": message.created_at.strftime("%b %d, %I:%M %p"),
+        "edited": message.edited_at is not None,
+        "deleted": message.is_deleted,
     }
+    if message.author_id == flask_login.current_user.id and not message.is_deleted:
+        data["edit_url"] = url_for("main.edit_message", activity_id=activity_id,
+                                   message_id=message.id)
+        data["delete_url"] = url_for("main.delete_message", activity_id=activity_id,
+                                     message_id=message.id)
+    return data
+
+
+def _message_change(activity_id, errors, message, success):
+    """The reply to an edit or delete: JSON for the board's script, otherwise
+    a flash and a return to the message's topic."""
+    if errors and NOT_FOUND in errors:
+        abort(404)
+    if request.accept_mimetypes.best == "application/json":
+        if errors:
+            return jsonify(error=errors[0]), 400
+        return jsonify(_message_json(message))
+    if errors:
+        _flash_all(errors)
+    else:
+        flash(success, "success")
+    topic = message.topic.name if message is not None else None
+    return redirect(url_for("main.activity", activity_id=activity_id, forum_topic=topic))
+
+
+# FR-MESS-007 edit your own message; it is then marked "edited".
+@bp.route("/activity/<activity_id>/messages/<int:message_id>/edit", methods=["POST"])
+@flask_login.login_required
+def edit_message(activity_id, message_id):
+    errors, message = MessageService.edit(
+        activity_id, flask_login.current_user, message_id, request.form.get("message-content"))
+    if errors:
+        message = db.session.get(model.Message, message_id)
+    return _message_change(activity_id, errors, message, "Message updated.")
+
+
+# FR-MESS-007 delete your own message, leaving "Message deleted by author".
+# The board's script asks for confirmation first (NFR-REL-002).
+@bp.route("/activity/<activity_id>/messages/<int:message_id>/delete", methods=["POST"])
+@flask_login.login_required
+def delete_message(activity_id, message_id):
+    errors, message = MessageService.delete(activity_id, flask_login.current_user, message_id)
+    if errors:
+        message = db.session.get(model.Message, message_id)
+    return _message_change(activity_id, errors, message, "Message deleted.")
 
 
 # FR-MESS-009 messages newer than "after", for the board's poller.
@@ -733,15 +787,34 @@ def poll_messages(activity_id, topic_id):
 
     after = request.args.get("after", 0, type=int)
 
+    # FR-MESS-007: besides anything newer than `after`, messages the board
+    # already shows but that were edited or deleted since the last poll, so
+    # every open board catches up. `since` is the `now` this route sent last
+    # time, from the server's clock; the overlap covers a write that was
+    # still committing then, and re-sending a change is harmless.
+    changed = model.Message.id > after
+    try:
+        since = datetime.fromisoformat(request.args.get("since", ""))
+    except ValueError:
+        since = None
+    if since is not None:
+        since = (since if since.tzinfo else since.replace(tzinfo=timezone.utc)) \
+            - POLL_OVERLAP
+        changed = db.or_(changed, model.Message.edited_at > since,
+                         model.Message.deleted_at > since)
+
+    now = model.utcnow()
     messages = db.session.execute(
         db.select(model.Message)
-        .where(model.Message.topic_id == topic.id,
-               model.Message.id > after)
+        .where(model.Message.topic_id == topic.id, changed)
         .order_by(model.Message.id.asc())
         .limit(100)
     ).scalars().all()
 
-    return jsonify(messages=[_message_json(m) for m in messages])
+    return jsonify(messages=[_message_json(m) for m in messages], now=now.isoformat())
+
+
+POLL_OVERLAP = timedelta(seconds=5)
 
 
 # --- FR-PROF-005 follows -----------------------------------------------------

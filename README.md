@@ -251,6 +251,7 @@ What the files cover:
 | `test_session_contents.py` | everything cached in the Flask session stays JSON-serialisable |
 | `test_db_pool.py` | the pool survives Neon suspending an idle compute |
 | `test_notifications.py` | who hears about what, the emails, @mention matching, the tab and its badge |
+| `test_message_edit_delete.py` | FR-MESS-007: editing and deleting your own messages, scrubbing deleted text, other boards catching up |
 | `test_ics.py` | iCalendar output: escaping, line folding, UTC times |
 | `test_calendar.py` | EXT-CAL-001…003: planning events, the feed and its revocation, downloads, clashes |
 
@@ -396,6 +397,23 @@ neon checkout dev --create    # create, pin in .neon, pull its env
 `neon checkout production` switches back. See the `neon-postgres-branches`
 skill in `.claude/skills/`.
 
+## Editing and deleting messages
+
+Authors can edit or delete their own messages while still in the activity
+(FR-MESS-007, `app/messaging.py`):
+
+- **Edits** follow the posting rules (1–500 characters) and show
+  "(edited)". Editing in a new @mention notifies that person; nobody is
+  notified twice.
+- **Deleting** asks for confirmation first, then leaves "Message deleted by
+  author". The text is overwritten, not just hidden, so it can't be read
+  back through the board, the data export or a mention notification's
+  excerpt. The body can't be emptied, because `ck_message_body_length`
+  requires at least one character.
+
+Other open boards catch up within a poll: each poll also returns messages
+edited or deleted since the previous one (`since`, the server's own `now`).
+
 ## Notifications and email
 
 `app/notifications.py` subscribes to the outbox and turns events into
@@ -440,7 +458,7 @@ shares that first name.
 - New messages reach other participants by polling every few seconds
   (FR-MESS-009), not over a WebSocket. The design's WebSocket plus Redis
   pub/sub is the path for scaling out.
-- Invitations (FR-PE-011) and message edit/delete have tables but no code.
+- Invitations (FR-PE-011) have a table but no code.
 - Sending email inside the request adds the SMTP round trip to it (about a
   second for a join request). A worker draining the outbox would remove
   that.

@@ -176,11 +176,34 @@
           {% if active_topic %}
           data-poll-url="{{ url_for('main.poll_messages', activity_id=activity.id, topic_id=active_topic.id) }}"
           data-last-id="{{ active_forum_messages[-1].id if active_forum_messages else 0 }}"
+          data-poll-since="{{ poll_since }}"
           {% endif %}>
           {% for message in active_forum_messages %}
-          <li data-id="{{ message.id }}">
-            <div class="meta">{{ message.author_name }} &middot; {{ message.created_at.strftime('%b %d, %I:%M %p') }}</div>
-            <div>{{ message.body }}</div>
+          {# FR-MESS-007: js/messages.js builds the same markup for messages
+             that arrive or change while the page is open. #}
+          <li data-id="{{ message.id }}" id="m-{{ message.id }}">
+            <div class="meta">{{ message.author_name }} &middot; {{ message.created_at.strftime('%b %d, %I:%M %p') }}{% if message.edited_at and not message.is_deleted %} <span class="edited">(edited)</span>{% endif %}</div>
+            {% if message.is_deleted %}
+            <div class="body deleted">{{ message.body }}</div>
+            {% elif editing_id == message.id and message.author_id == current_user.id %}
+            <form class="stack" method="post" action="{{ url_for('main.edit_message', activity_id=activity.id, message_id=message.id) }}">
+              <textarea name="message-content" maxlength="500" required aria-label="Edit message">{{ message.body }}</textarea>
+              <div><button type="submit" class="button small">Save</button>
+                <a class="button secondary small" href="{{ url_for('main.activity', activity_id=activity.id, forum_topic=active_topic.name) }}">Cancel</a></div>
+            </form>
+            {% else %}
+            <div class="body">{{ message.body }}</div>
+            {% if message.author_id == current_user.id %}
+            <div class="message-actions"
+              data-edit-url="{{ url_for('main.edit_message', activity_id=activity.id, message_id=message.id) }}"
+              data-delete-url="{{ url_for('main.delete_message', activity_id=activity.id, message_id=message.id) }}">
+              <a href="{{ url_for('main.activity', activity_id=activity.id, forum_topic=active_topic.name, edit=message.id, _anchor='m-' ~ message.id) }}" data-edit>Edit</a>
+              <form class="inline-form" method="post" action="{{ url_for('main.delete_message', activity_id=activity.id, message_id=message.id) }}">
+                <button type="submit" class="link-button" data-delete>Delete</button>
+              </form>
+            </div>
+            {% endif %}
+            {% endif %}
           </li>
           {% else %}
           <li class="muted" data-empty>No messages yet. Say hello!</li>

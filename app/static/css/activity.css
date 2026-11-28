@@ -250,6 +250,48 @@ button.button {
   color: var(--muted);
 }
 
+/* FR-MESS-007 */
+.messages .edited {
+  font-style: italic;
+}
+
+.messages .body.deleted {
+  font-style: italic;
+  color: var(--muted);
+}
+
+.message-actions {
+  display: flex;
+  gap: 0.75rem;
+  margin-top: 0.2rem;
+  font-size: 0.8rem;
+}
+
+.message-actions a,
+.link-button {
+  padding: 0;
+  font: inherit;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.message-actions a:hover,
+.link-button:hover {
+  color: var(--brand);
+}
+
+.message-editor textarea {
+  width: 100%;
+  min-height: 4rem;
+  padding: 0.45rem 0.6rem;
+  font: inherit;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
 /* @ picker (js/mentions.js): a list under the message box. */
 
 .mention-field {

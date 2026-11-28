@@ -45,12 +45,12 @@ PUBLIC_ENDPOINTS = {
     # Clerk first, so this request arrives anonymous. Gating it would bounce
     # that request to the sign-up page and leave our own cookie behind.
     "auth.logout_post",
-    # FR-PE-011: an invite link may be opened by someone without an account
-    # yet; main.invite sends them to sign up and back.
     # EXT-CAL-002: calendar apps fetch the feed with no session; the token in
     # its URL is the credential (scheduling.CalendarFeed.user_for).
-    "main.invite",
     "main.calendar_feed",
+    # FR-PE-011: an invite link may be opened by someone without an account
+    # yet; main.invite sends them to sign up and back.
+    "main.invite",
 }
 
 # FR-MESS-009: endpoints called by page scripts. Signed out, they get a 401

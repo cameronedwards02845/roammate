@@ -9,7 +9,7 @@ Autogenerate does not see CHECK constraints, so those are added by hand.
 created_at gets a server default so the ALTER works on a table with rows.
 
 Revision ID: 3a289a315e23
-Revises: fa7678e08668
+Revises: 59e7d4863b01
 Create Date: 2026-11-28 17:10:28.211878
 
 """
@@ -19,7 +19,7 @@ import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision = '3a289a315e23'
-down_revision = 'fa7678e08668'
+down_revision = '59e7d4863b01'
 branch_labels = None
 depends_on = None
 

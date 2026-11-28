@@ -38,7 +38,8 @@ from datetime import datetime
 from urllib.parse import quote
 
 from flask import (
-    Blueprint, abort, current_app, flash, jsonify, redirect, render_template, request, session, url_for, make_response,
+    Blueprint, abort, current_app, flash, jsonify, redirect, render_template, request,
+    make_response, session, url_for,
 )
 import flask_login
 
@@ -55,10 +56,10 @@ from .activity_rules import SCHOOL_YEARS, ActivityStatusMachine, RolePolicy
 from .participation import JOINED, ParticipationService
 from .feed import FeedService
 from .invitations import InvitationService, token_for
-from .notifications import NotificationService, describe, record_mentions
-from . import ratelimit
 from .messaging import MessageService
+from .notifications import NotificationService, describe, record_mentions
 from .scheduling import CalendarFeed, CalendarService, ConflictChecker
+from . import ratelimit
 
 bp = Blueprint("main", __name__)
 
@@ -596,6 +597,10 @@ def activity(activity_id, forum_topic=None):
         # activity but the viewer, as notifications.find_mentions matches them.
         mention_names=[m.user.name for m in members
                        if m.user_id != user.id and m.user.name],
+        # FR-MESS-007: the poller asks for changes since this page was made,
+        # and ?edit=<id> shows the edit form where the script is not running.
+        poll_since=model.utcnow().isoformat(),
+        editing_id=request.args.get("edit", type=int),
         # FR-PE-011: the invite panel, for the Admin and Editors.
         **_invite_panel(activity, role),
     )
@@ -643,46 +648,6 @@ def send_invites(activity_id):
 @flask_login.login_required
 def revoke_invite(activity_id, invitation_id):
     errors, _ = InvitationService.revoke(activity_id, flask_login.current_user, invitation_id)
-        # FR-MESS-007: the poller asks for changes since this page was made,
-        # and ?edit=<id> shows the edit form where the script is not running.
-        poll_since=model.utcnow().isoformat(),
-        editing_id=request.args.get("edit", type=int),
-        
-    )
-
-
-# --- EXT-CAL-001 to 003 the activity calendar --------------------------------
-
-def _calendar(activity_id, **args):
-    return redirect(url_for("main.activity", activity_id=activity_id,
-                            _anchor="calendar", **args))
-
-
-# EXT-CAL-001 add a planning event, Admin and Editors; EXT-CAL-002 it then
-# appears in every member's calendar feed.
-@bp.route("/activity/<activity_id>/calendar/events", methods=["POST"])
-@flask_login.login_required
-def add_calendar_event(activity_id):
-    form = request.form
-    errors, event = CalendarService.add_event(
-        activity_id, flask_login.current_user, form.get("title"),
-        form.get("start_at"), form.get("end_at"), form.get("notes"))
-    if errors:
-        if NOT_FOUND in errors:
-            abort(404)
-        _flash_all(errors)
-        return _calendar(activity_id, new_title=form.get("title", ""),
-                         new_start=form.get("start_at", ""), new_end=form.get("end_at", ""),
-                         new_notes=form.get("notes", ""))
-
-    flash("Added to the calendar.", "success")
-    return _calendar(activity_id, month=event.start_at.strftime("%Y-%m"))
-
-
-@bp.route("/activity/<activity_id>/calendar/events/<event_id>/delete", methods=["POST"])
-@flask_login.login_required
-def delete_calendar_event(activity_id, event_id):
-    errors, _ = CalendarService.delete_event(activity_id, flask_login.current_user, event_id)
     if errors and NOT_FOUND in errors:
         abort(404)
     if errors:
@@ -753,6 +718,44 @@ def accept_invite(token):
     flash("You're in!" if outcome == JOINED
           else "The activity is full, so you're on the waitlist.", "success")
     return redirect(url_for("main.activity", activity_id=activity.id))
+
+# --- EXT-CAL-001 to 003 the activity calendar --------------------------------
+
+def _calendar(activity_id, **args):
+    return redirect(url_for("main.activity", activity_id=activity_id,
+                            _anchor="calendar", **args))
+
+
+# EXT-CAL-001 add a planning event, Admin and Editors; EXT-CAL-002 it then
+# appears in every member's calendar feed.
+@bp.route("/activity/<activity_id>/calendar/events", methods=["POST"])
+@flask_login.login_required
+def add_calendar_event(activity_id):
+    form = request.form
+    errors, event = CalendarService.add_event(
+        activity_id, flask_login.current_user, form.get("title"),
+        form.get("start_at"), form.get("end_at"), form.get("notes"))
+    if errors:
+        if NOT_FOUND in errors:
+            abort(404)
+        _flash_all(errors)
+        return _calendar(activity_id, new_title=form.get("title", ""),
+                         new_start=form.get("start_at", ""), new_end=form.get("end_at", ""),
+                         new_notes=form.get("notes", ""))
+
+    flash("Added to the calendar.", "success")
+    return _calendar(activity_id, month=event.start_at.strftime("%Y-%m"))
+
+
+@bp.route("/activity/<activity_id>/calendar/events/<event_id>/delete", methods=["POST"])
+@flask_login.login_required
+def delete_calendar_event(activity_id, event_id):
+    errors, _ = CalendarService.delete_event(activity_id, flask_login.current_user, event_id)
+    if errors and NOT_FOUND in errors:
+        abort(404)
+    if errors:
+        _flash_all(errors)
+    else:
         flash("Removed from the calendar.", "success")
     return _calendar(activity_id)
 

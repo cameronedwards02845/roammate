@@ -252,10 +252,10 @@ What the files cover:
 | `test_session_contents.py` | everything cached in the Flask session stays JSON-serialisable |
 | `test_db_pool.py` | the pool survives Neon suspending an idle compute |
 | `test_notifications.py` | who hears about what, the emails, @mention matching, the tab and its badge |
-| `test_invitations.py` | email invites and shareable links: who can use them, how often, and what joining does |
 | `test_message_edit_delete.py` | FR-MESS-007: editing and deleting your own messages, scrubbing deleted text, other boards catching up |
 | `test_ics.py` | iCalendar output: escaping, line folding, UTC times |
 | `test_calendar.py` | EXT-CAL-001…003: planning events, the feed and its revocation, downloads, clashes |
+| `test_invitations.py` | email invites and shareable links: who can use them, how often, and what joining does |
 
 Two limits worth knowing before relying on the number:
 
@@ -488,10 +488,8 @@ token ever being written there.
 - New messages reach other participants by polling every few seconds
   (FR-MESS-009), not over a WebSocket. The design's WebSocket plus Redis
   pub/sub is the path for scaling out.
-- Message edit/delete (FR-MESS-007) has columns but no code.
 - Invite tokens are derived from `SECRET_KEY`, so rotating it invalidates
   every outstanding invite and shareable link.
-- Invitations (FR-PE-011) have a table but no code.
 - Sending email inside the request adds the SMTP round trip to it (about a
   second for a join request). A worker draining the outbox would remove
   that.

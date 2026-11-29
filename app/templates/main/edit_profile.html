@@ -38,6 +38,8 @@
                     <span class="file-clear" style="display:none;">×</span>
                 </label>
                 <input type="file" id="profile_pic" name="profile_pic" accept="image/*">
+                
+                <input class="submit-button" type="submit" value="Save" />
 
                 <label for="gender">Gender</label>
                 <select id="gender" name="gender">
@@ -81,27 +83,32 @@
                 <p class="flash-message">{{ message }}</p>
                 {% endfor %}
             </div>
-
-            <input class="submit-button" type="submit" value="Save" />
         </form>
 
         <hr />
 
-        {# FR-AUTH-017 #}
-        <h3>Your data</h3>
-        <p><a href="{{ url_for('auth.export_data') }}">Download my data (JSON)</a></p>
-        <p><a href="{{ url_for('auth.password_change') }}">Change password</a></p>
+        {# Account settings, folded away by default so the profile fields are
+           what the page is about. A native <details>, so it opens with the
+           keyboard and without script. #}
+        <details class="account-settings">
+            <summary>Account settings</summary>
 
-        {# EXT-CAL-002 #}
-        <h3>Calendar</h3>
-        <p><a href="{{ url_for('main.calendar_settings') }}">Add your activities to Google, Apple or Outlook Calendar</a></p>
+            {# FR-AUTH-017 #}
+            <h3>Your data</h3>
+            <p><a href="{{ url_for('auth.export_data') }}">Download my data (JSON)</a></p>
+            <p><a href="{{ url_for('auth.password_change') }}">Change password</a></p>
 
-        <h3>Delete account</h3>
-        <form action="{{ url_for('auth.delete_account') }}" method="post">
-            <label for="confirm">Type DELETE to confirm</label>
-            <input type="text" id="confirm" name="confirm" autocomplete="off" required />
-            <button type="submit" class="danger">Delete my account</button>
-        </form>
+            {# EXT-CAL-002 #}
+            <h3>Calendar</h3>
+            <p><a href="{{ url_for('main.calendar_settings') }}">Add your activities to Google, Apple or Outlook Calendar</a></p>
+
+            <h3>Delete account</h3>
+            <form action="{{ url_for('auth.delete_account') }}" method="post">
+                <label for="confirm">Type DELETE to confirm</label>
+                <input type="text" id="confirm" name="confirm" autocomplete="off" required />
+                <button type="submit" class="danger">Delete my account</button>
+            </form>
+        </details>
     </div>
 </div>
 {% endblock %}

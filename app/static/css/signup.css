@@ -85,6 +85,54 @@
   border-top: 1px solid var(--line, #dfe4e1);
 }
 
+/* "Account settings" on the edit-profile card: everything below the
+   profile fields, folded away until opened. */
+.account-settings {
+  margin-top: 1.25rem;
+}
+
+.account-settings summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.6rem 0;
+  font-size: 1.05rem;
+  font-weight: 600;
+  color: var(--brand, #0f3d3e);
+  cursor: pointer;
+  list-style: none;
+}
+
+/* The native triangle, replaced by a chevron on the right that turns. */
+.account-settings summary::-webkit-details-marker {
+  display: none;
+}
+
+.account-settings summary::after {
+  content: "";
+  width: 0.55rem;
+  height: 0.55rem;
+  margin-right: 0.3rem;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(45deg);
+  transition: transform 0.15s ease;
+}
+
+.account-settings[open] summary::after {
+  transform: rotate(-135deg);
+}
+
+.account-settings summary:focus-visible {
+  outline: 2px solid var(--brand, #0f3d3e);
+  outline-offset: 4px;
+  border-radius: 4px;
+}
+
+.account-settings > h3:first-of-type {
+  margin-top: 0.75rem;
+}
+
 /* ---------- Fields ---------- */
 
 .form-container {

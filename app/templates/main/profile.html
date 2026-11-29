@@ -85,6 +85,18 @@
         </ul>
         {% endif %}
 
+        {% if current_user.id == user.id %}
+        <p class="edit-profile"><a href="{{ url_for('auth.edit_profile') }}">Edit profile</a></p>
+        {% endif %}
+
+        {# Right under the edit button, where "Profile updated." belongs after
+           a save -- not below every activity. #}
+        <div class="flash-messages">
+            {% for message in get_flashed_messages() %}
+            <p class="flash-message">{{ message }}</p>
+            {% endfor %}
+        </div>
+
         {# FR-PROF-001: past and upcoming activities, each with a date and a
            link to the activity. #}
         <h3>Upcoming activities</h3>
@@ -104,16 +116,6 @@
                 <p class="muted">None yet.</p>
             {% endfor %}
         </div>
-        {% endif %}
-
-        <div class="flash-messages">
-            {% for message in get_flashed_messages() %}
-            <p class="flash-message">{{ message }}</p>
-            {% endfor %}
-        </div>
-
-        {% if current_user.id == user.id %}
-        <p><a href="{{ url_for('auth.edit_profile') }}">Edit profile</a></p>
         {% endif %}
     </div>
 </div>

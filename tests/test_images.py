@@ -3,7 +3,8 @@
 On Vercel the filesystem is read-only, so writing an upload into
 app/static/resources/ made changing a profile photo a 500. These tests pin
 that uploads land in the images table, are served from it, and that nothing
-is written to the static folder any more.
+is written to the static folder any more. NFR-SECU-008: every upload is
+re-encoded as WEBP, so EXIF (and the GPS location in it) never reaches it.
 """
 
 import datetime
@@ -11,16 +12,37 @@ import io
 from datetime import timedelta
 
 import pytest
+from PIL import Image
 
 from app import db, model
-from app.images import MAX_BYTES, ImageService, image_url, sniff
+from app.images import MAX_BYTES, MAX_PIXELS, NOT_AN_IMAGE, ImageService, image_url, sniff
 
 from .conftest import complete_profile_form
 
-PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
-JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 64
-GIF = b"GIF89a" + b"\x00" * 64
-WEBP = b"RIFF\x00\x00\x00\x00WEBP" + b"\x00" * 64
+
+def encode(fmt, size=(8, 6), mode="RGB", **save):
+    out = io.BytesIO()
+    Image.new(mode, size, "red").save(out, fmt, **save)
+    return out.getvalue()
+
+
+PNG = encode("PNG")
+JPEG = encode("JPEG")
+GIF = encode("GIF", mode="P")
+WEBP = encode("WEBP")
+
+# EXIF with a GPS block (Cleveland) and a camera make, as a phone writes it.
+_exif = Image.Exif()
+_exif[0x010F] = "PhoneMaker"                              # Make
+_exif.get_ifd(0x8825).update({                            # GPSInfo
+    1: "N", 2: (41.0, 30.0, 0.0), 3: "W", 4: (81.0, 36.0, 0.0)})
+GPS_JPEG = encode("JPEG", exif=_exif)
+
+
+def decoded(data):
+    image = Image.open(io.BytesIO(data))
+    image.load()
+    return image
 SOON = (datetime.datetime.now() + timedelta(days=10)).replace(
     hour=18, minute=0, second=0, microsecond=0)
 
@@ -60,30 +82,66 @@ def test_a_profile_photo_is_stored_in_the_database_and_served(client, me, static
     assert response.status_code == 302
     (image,) = images()
     assert me.profile_photo_key == image.key
-    assert (image.content_type, image.data, image.uploaded_by) == ("image/png", PNG, me.id)
+    assert (image.content_type, image.uploaded_by) == ("image/webp", me.id)
+    assert decoded(image.data).format == "WEBP"
     assert static_files() == before                       # nothing written to disk
 
     page = client.get(f"/profile/{me.id}").get_data(as_text=True)
     assert f'src="/media/{image.key}"' in page
     served = client.get(f"/media/{image.key}")
-    assert served.data == PNG
-    assert served.mimetype == "image/png"
+    assert served.data == image.data
+    assert served.mimetype == "image/webp"
     assert served.headers["X-Content-Type-Options"] == "nosniff"
     assert "immutable" in served.headers["Cache-Control"]
 
 
-@pytest.mark.parametrize("data, extension, content_type", [
-    (PNG, ".png", "image/png"), (JPEG, ".jpg", "image/jpeg"),
-    (GIF, ".gif", "image/gif"), (WEBP, ".webp", "image/webp"),
-])
-def test_the_type_comes_from_the_bytes_not_the_name(client, me, data, extension, content_type):
+@pytest.mark.parametrize("data", [PNG, JPEG, GIF, WEBP], ids=["png", "jpeg", "gif", "webp"])
+def test_every_accepted_type_is_stored_as_webp_whatever_its_name(client, me, data):
     upload_photo(client, data, name="misleading.txt")
     (image,) = images()
-    assert image.key.endswith(extension) and image.content_type == content_type
+    assert image.key.endswith(".webp") and image.content_type == "image/webp"
+    assert decoded(image.data).size == (8, 6)
+
+
+def test_gps_exif_is_stripped(client, me):
+    assert decoded(GPS_JPEG).getexif().get_ifd(0x8825)     # the fixture has GPS
+
+    upload_photo(client, GPS_JPEG, name="holiday.jpg")
+
+    stored = decoded(client.get(f"/media/{me.profile_photo_key}").data)
+    assert not stored.getexif()
+    assert "exif" not in stored.info and "xmp" not in stored.info
+    assert b"PhoneMaker" not in images()[0].data
+
+
+def test_the_exif_orientation_is_applied_before_it_is_dropped(app, me):
+    from werkzeug.datastructures import FileStorage
+    exif = Image.Exif()
+    exif[0x0112] = 6                                      # rotate 90° clockwise
+    upload = FileStorage(io.BytesIO(encode("JPEG", size=(8, 6), exif=exif)), "p.jpg")
+
+    key, errors = ImageService.store(upload, me)
+
+    assert errors == []
+    assert decoded(ImageService.get(key).data).size == (6, 8)
+
+
+def test_an_animated_gif_keeps_its_frames(app, me):
+    from werkzeug.datastructures import FileStorage
+    frames = [Image.new("RGB", (4, 4), c) for c in ("red", "green", "blue")]
+    out = io.BytesIO()
+    frames[0].save(out, "GIF", save_all=True, append_images=frames[1:], duration=50)
+
+    key, errors = ImageService.store(FileStorage(io.BytesIO(out.getvalue()), "a.gif"), me)
+
+    assert errors == []
+    assert decoded(ImageService.get(key).data).n_frames == 3
 
 
 @pytest.mark.parametrize("data, name", [
     (b"#!/bin/sh\nrm -rf /", "payload.png"),
+    (b"\x89PNG\r\n\x1a\n" + b"\x00" * 64, "fake.png"),  # the signature, then junk
+    (JPEG[:40], "truncated.jpg"),
     (b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', "logo.svg"),
     (b"<html><script>alert(1)</script></html>", "photo.jpg"),
 ])
@@ -99,6 +157,16 @@ def test_an_oversized_image_is_refused(app, me):
     big = FileStorage(io.BytesIO(PNG + b"\x00" * MAX_BYTES), "big.png")
     key, errors = ImageService.store(big, me)
     assert key is None and errors == ["Images must be smaller than 5 MB."]
+
+
+def test_a_decompression_bomb_is_refused(app, me):
+    from werkzeug.datastructures import FileStorage
+    side = int(MAX_PIXELS ** 0.5) + 1
+    bomb = FileStorage(io.BytesIO(encode("PNG", size=(side, side), mode="1")), "bomb.png")
+    assert len(bomb.stream.getvalue()) < MAX_BYTES          # small on disk
+    key, errors = ImageService.store(bomb, me)
+    assert key is None and errors == [NOT_AN_IMAGE]
+    assert images() == []
 
 
 def test_replacing_a_photo_deletes_the_old_one(client, me):
@@ -219,4 +287,4 @@ def test_uploads_work_on_a_read_only_filesystem(client, me, monkeypatch):
     response = upload_photo(client, PNG)
 
     assert response.status_code == 302
-    assert client.get(f"/media/{me.profile_photo_key}").data == PNG
+    assert decoded(client.get(f"/media/{me.profile_photo_key}").data).format == "WEBP"

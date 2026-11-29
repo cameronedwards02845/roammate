@@ -209,18 +209,21 @@ def test_profile_picture_defaults_when_none_is_uploaded(client):
 
 def test_profile_picture_can_be_changed_later(client):
     import io
+    from PIL import Image
+    png = io.BytesIO()
+    # A real, decodable PNG: uploads are re-encoded (app/images.py), so a
+    # file merely named .png is refused.
+    Image.new("RGB", (4, 4)).save(png, "PNG")
     client.post("/auth/signup2", data=complete_profile_form())
     response = client.post("/auth/edit-profile", data={
-        # Real PNG bytes: the type comes from the content (app/images.py),
-        # so a file merely named .png is refused.
-        "profile_pic": (io.BytesIO(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32), "me.png"),
+        "profile_pic": (io.BytesIO(png.getvalue()), "me.png"),
     }, content_type="multipart/form-data")
     assert response.status_code == 302
 
     user = db.session.execute(db.select(model.User)).scalar_one()
     assert user.profile_photo_key is not None
     # Renamed, so two users uploading "me.png" cannot overwrite each other.
-    assert user.profile_photo_key.endswith(".png") and "me" not in user.profile_photo_key
+    assert user.profile_photo_key.endswith(".webp") and "me" not in user.profile_photo_key
 
 
 def test_non_image_upload_is_rejected(client):

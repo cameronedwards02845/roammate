@@ -511,8 +511,9 @@ token ever being written there.
 - Uploaded images (profile photos, activity images) are stored in the
   `images` table rather than on disk (`app/images.py`), because the
   deployment's filesystem is read-only. They count toward the database's
-  storage (0.5 GB on Neon's free plan); each is capped at 5 MB. EXIF data,
-  including GPS, is not yet stripped (NFR-SECU-008).
+  storage (0.5 GB on Neon's free plan); each is capped at 5 MB and
+  re-encoded as WEBP, which strips EXIF including GPS (NFR-SECU-008).
+  Images uploaded before that change keep their original bytes.
 - `roammate.js`, `resources/logo.png`, `logo-full.png` and the default
   profile photo `Defaultpfp.png` are referenced but not in the repo, so those
   requests 404.

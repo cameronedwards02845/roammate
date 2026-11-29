@@ -67,110 +67,88 @@
         </dl>
       </section>
 
-      {# EXT-CAL-001, 002: the activity calendar, members only. Every
-         control here is a plain form or link, so it works without script. #}
+      {# EXT-CAL-001, 002: the activity calendar, members only. The panel is
+         main/_calendar_panel.html, which js/calendar.js re-fetches from
+         main.calendar_panel to change month or show a new event without
+         reloading the page. Every control is still a plain link or form, so
+         it all works without script. #}
       {% if month_view %}
-      <section class="panel" id="calendar">
-        <div class="calendar-head">
-          <h3>Calendar</h3>
-          <nav class="calendar-nav" aria-label="Month">
-            <a class="button secondary small" href="{{ url_for('main.activity', activity_id=activity.id, month=month_view.previous, _anchor='calendar') }}" aria-label="Previous month">&larr;</a>
-            <span class="calendar-month">{{ month_view.label }}</span>
-            <a class="button secondary small" href="{{ url_for('main.activity', activity_id=activity.id, month=month_view.next, _anchor='calendar') }}" aria-label="Next month">&rarr;</a>
-          </nav>
+      <section class="panel" id="calendar"
+        data-panel-url="{{ url_for('main.calendar_panel', activity_id=activity.id) }}"
+        data-add-url="{{ url_for('main.add_calendar_event', activity_id=activity.id) }}"
+        data-can-plan="{{ '1' if can('schedule_event') and not terminal else '' }}">
+        <div id="calendar-panel" aria-live="polite">
+          {% include 'main/_calendar_panel.html' %}
         </div>
 
-        <table class="calendar-grid">
-          <thead>
-            <tr>{% for name in ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] %}<th scope="col">{{ name }}</th>{% endfor %}</tr>
-          </thead>
-          <tbody>
-            {% for week in month_view.weeks %}
-            <tr>
-              {% for day in week %}
-              <td class="{{ 'outside' if not day.in_month }} {{ 'today' if day.today }}">
-                <span class="day-number">{{ day.date.day }}</span>
-                {% for item in day.items %}
-                <span class="calendar-item {{ item.kind }}" title="{{ item.title }}, {{ item.start.strftime('%b %d %I:%M %p') }}">
-                  {% if item.start.date() == day.date %}{{ item.start.strftime('%I:%M%p').lstrip('0') | lower }} {% endif %}{{ item.title }}
-                </span>
-                {% endfor %}
-              </td>
-              {% endfor %}
-            </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-        <p class="calendar-legend muted">
-          <span class="calendar-item main">Activity</span>
-          <span class="calendar-item event">Planning</span>
-        </p>
-
-        {% if activity.calendar_events %}
-        <h4>Planning events</h4>
-        <ul class="event-list">
-          {% for event in activity.calendar_events %}
-          <li>
-            <div>
-              <strong>{{ event.title }}</strong>
-              <div class="muted">{{ event.start_at.strftime('%a %b %d, %I:%M %p') }} &ndash; {{ event.end_at.strftime('%a %b %d, %I:%M %p') }}</div>
-              {% if event.notes %}<div>{{ event.notes }}</div>{% endif %}
-            </div>
-            {% if can('schedule_event') and not terminal %}
-            <form class="inline-form" method="post"
-              action="{{ url_for('main.delete_calendar_event', activity_id=activity.id, event_id=event.id) }}"
-              onsubmit="return confirm('Remove this event? It also comes out of members’ subscribed calendars.');">
-              <button type="submit" class="button secondary small">Remove</button>
-            </form>
-            {% endif %}
-          </li>
-          {% endfor %}
-        </ul>
-        {% endif %}
+        {# One popup, filled from whichever event was hovered or clicked. #}
+        <div class="calendar-popover" id="calendar-popover" role="dialog" aria-modal="false"
+          aria-labelledby="calendar-popover-title" hidden>
+          <p class="calendar-popover-kind" data-field="kind"></p>
+          <h4 id="calendar-popover-title" data-field="title"></h4>
+          <p data-field="when"></p>
+          <p data-field="where"></p>
+          <p class="calendar-popover-notes" data-field="notes"></p>
+          <p class="muted" data-field="by"></p>
+          <form method="post" class="calendar-popover-remove" hidden>
+            <button type="submit" class="button secondary small">Remove event</button>
+          </form>
+        </div>
 
         {% if can('schedule_event') and not terminal %}
-        <details class="calendar-tool" {% if new_event.start or new_event.title %}open{% endif %}>
-          <summary>Add a planning event</summary>
-          <form class="form-grid" method="post" action="{{ url_for('main.add_calendar_event', activity_id=activity.id) }}">
-            <div class="field wide">
-              <label for="event-title">Title</label>
-              <input type="text" id="event-title" name="title" maxlength="200" required value="{{ new_event.title }}" />
+        {# Opened by clicking a day in the grid. #}
+        <dialog class="calendar-dialog" id="calendar-dialog" aria-labelledby="calendar-dialog-title">
+          <form method="post" action="{{ url_for('main.add_calendar_event', activity_id=activity.id) }}" class="stack">
+            <h3 id="calendar-dialog-title">New planning event</h3>
+            <p class="muted" data-field="day"></p>
+            <input type="hidden" name="start_at" />
+            <input type="hidden" name="end_at" />
+            <div class="field">
+              <label for="dialog-title">Title</label>
+              <input type="text" id="dialog-title" name="title" maxlength="200" required />
+            </div>
+            <div class="dialog-times">
+              <div class="field">
+                <label for="dialog-start">Starts</label>
+                <input type="time" id="dialog-start" value="12:00" required />
+              </div>
+              <div class="field">
+                <label for="dialog-end">Ends</label>
+                <input type="time" id="dialog-end" value="13:00" required />
+              </div>
             </div>
             <div class="field">
-              <label for="event-start">Starts</label>
-              <input type="datetime-local" id="event-start" name="start_at" required value="{{ new_event.start }}" />
+              <label for="dialog-notes">Notes <span class="muted">(optional)</span></label>
+              <textarea id="dialog-notes" name="notes" maxlength="500"></textarea>
             </div>
-            <div class="field">
-              <label for="event-end">Ends</label>
-              <input type="datetime-local" id="event-end" name="end_at" required value="{{ new_event.end }}" />
+            <p class="form-error" data-field="error" role="alert" hidden></p>
+            <div class="dialog-actions">
+              <button type="button" class="button secondary" data-close-dialog>Cancel</button>
+              <button type="submit" class="button">Add to calendar</button>
             </div>
-            <div class="field wide">
-              <label for="event-notes">Notes <span class="muted">(optional)</span></label>
-              <textarea id="event-notes" name="notes" maxlength="500">{{ new_event.notes }}</textarea>
-            </div>
-            <div class="wide"><button type="submit" class="button">Add to calendar</button></div>
           </form>
-        </details>
+        </dialog>
         {% endif %}
-
-        <p class="muted calendar-footer">
-          <a href="{{ url_for('main.activity_ics', activity_id=activity.id) }}">Add to my calendar (.ics)</a>
-          &middot;
-          <a href="{{ url_for('main.calendar_settings') }}">Subscribe to all my activities</a>
-        </p>
       </section>
       {% endif %}
 
-      {# FR-MESS-001 to 006: participants only. #}
+      {# FR-MESS-001 to 006: participants only. js/messages.js builds the same
+         markup for messages that arrive or change while the page is open. #}
       {% if can('view') %}
-      <section class="panel">
-        <h3>Message board</h3>
-        <nav class="topic-tabs" aria-label="Topics">
-          {% for topic in forum_topics %}
-          <a href="{{ url_for('main.activity', activity_id=activity.id, forum_topic=topic.name) }}"
-            class="{{ 'active' if active_topic and topic.id == active_topic.id }}">{{ topic.name }}</a>
-          {% endfor %}
-        </nav>
+      <section class="panel board">
+        <div class="board-head">
+          <h3>Message board</h3>
+          <nav class="topic-tabs" aria-label="Topics">
+            {% for topic in forum_topics %}
+            {# js/messages.js switches topic in place from data-poll-url. #}
+            <a href="{{ url_for('main.activity', activity_id=activity.id, forum_topic=topic.name) }}"
+              data-topic="{{ topic.name }}"
+              data-poll-url="{{ url_for('main.poll_messages', activity_id=activity.id, topic_id=topic.id) }}"
+              class="{{ 'active' if active_topic and topic.id == active_topic.id }}"
+              {% if active_topic and topic.id == active_topic.id %}aria-current="page"{% endif %}>{{ topic.name }}</a>
+            {% endfor %}
+          </nav>
+        </div>
 
         <ul class="messages" id="messages"
           {% if active_topic %}
@@ -179,53 +157,66 @@
           data-poll-since="{{ poll_since }}"
           {% endif %}>
           {% for message in active_forum_messages %}
-          {# FR-MESS-007: js/messages.js builds the same markup for messages
-             that arrive or change while the page is open. #}
-          <li data-id="{{ message.id }}" id="m-{{ message.id }}">
-            <div class="meta">{{ message.author_name }} &middot; {{ message.created_at.strftime('%b %d, %I:%M %p') }}{% if message.edited_at and not message.is_deleted %} <span class="edited">(edited)</span>{% endif %}</div>
+          {% set mine = message.author_id == current_user.id %}
+          <li class="message {{ 'mine' if mine }} {{ 'editing' if editing_id == message.id and mine and not message.is_deleted }}"
+            data-id="{{ message.id }}" id="m-{{ message.id }}">
+            <div class="message-head">
+              <span class="author">{{ message.author_name }}</span>
+              <time class="time">{{ message.created_at.strftime('%b %d, %I:%M %p') }}</time>
+              {% if message.edited_at and not message.is_deleted %}<span class="edited">edited</span>{% endif %}
+              {% if mine and not message.is_deleted and editing_id != message.id %}
+              <div class="message-actions"
+                data-edit-url="{{ url_for('main.edit_message', activity_id=activity.id, message_id=message.id) }}"
+                data-delete-url="{{ url_for('main.delete_message', activity_id=activity.id, message_id=message.id) }}">
+                <a href="{{ url_for('main.activity', activity_id=activity.id, forum_topic=active_topic.name, edit=message.id, _anchor='m-' ~ message.id) }}" data-edit>Edit</a>
+                <form class="inline-form" method="post" action="{{ url_for('main.delete_message', activity_id=activity.id, message_id=message.id) }}">
+                  <button type="submit" class="link-button" data-delete>Delete</button>
+                </form>
+              </div>
+              {% endif %}
+            </div>
             {% if message.is_deleted %}
             <div class="body deleted">{{ message.body }}</div>
-            {% elif editing_id == message.id and message.author_id == current_user.id %}
-            <form class="stack" method="post" action="{{ url_for('main.edit_message', activity_id=activity.id, message_id=message.id) }}">
-              <textarea name="message-content" maxlength="500" required aria-label="Edit message">{{ message.body }}</textarea>
-              <div><button type="submit" class="button small">Save</button>
-                <a class="button secondary small" href="{{ url_for('main.activity', activity_id=activity.id, forum_topic=active_topic.name) }}">Cancel</a></div>
+            {% elif editing_id == message.id and mine %}
+            {# Without script, Edit lands here: the same editor, as a form. #}
+            <form class="message-editor" method="post" action="{{ url_for('main.edit_message', activity_id=activity.id, message_id=message.id) }}">
+              <textarea name="message-content" maxlength="500" required rows="2" aria-label="Edit message">{{ message.body }}</textarea>
+              <div class="editor-footer">
+                <a class="button secondary small" href="{{ url_for('main.activity', activity_id=activity.id, forum_topic=active_topic.name, _anchor='m-' ~ message.id) }}">Cancel</a>
+                <button type="submit" class="button small">Save</button>
+              </div>
             </form>
             {% else %}
-            <div class="body">{{ message.body }}</div>
-            {% if message.author_id == current_user.id %}
-            <div class="message-actions"
-              data-edit-url="{{ url_for('main.edit_message', activity_id=activity.id, message_id=message.id) }}"
-              data-delete-url="{{ url_for('main.delete_message', activity_id=activity.id, message_id=message.id) }}">
-              <a href="{{ url_for('main.activity', activity_id=activity.id, forum_topic=active_topic.name, edit=message.id, _anchor='m-' ~ message.id) }}" data-edit>Edit</a>
-              <form class="inline-form" method="post" action="{{ url_for('main.delete_message', activity_id=activity.id, message_id=message.id) }}">
-                <button type="submit" class="link-button" data-delete>Delete</button>
-              </form>
-            </div>
-            {% endif %}
+            <div class="body">{{ highlight_mentions(message.body, board_names, current_user.name) }}</div>
             {% endif %}
           </li>
           {% else %}
-          <li class="muted" data-empty>No messages yet. Say hello!</li>
+          <li class="muted board-empty" data-empty>No messages yet. Say hello!</li>
           {% endfor %}
         </ul>
 
-        <form class="stack" method="post" action="{{ url_for('main.new_message', activity_id=activity.id) }}" id="message-form">
+        <form class="composer" method="post" action="{{ url_for('main.new_message', activity_id=activity.id) }}" id="message-form">
           <input type="hidden" name="forum_topic" value="{{ active_topic.name if active_topic else 'Main' }}" />
-          <div class="field mention-field">
-            <label for="message-content">Message <span class="muted">(type @ to mention someone)</span></label>
-            <textarea id="message-content" name="message-content" maxlength="500" required
+          <div class="mention-field">
+            <label for="message-content" class="visually-hidden">Message</label>
+            <textarea id="message-content" name="message-content" maxlength="500" required rows="2"
+              placeholder="Write a message… type @ to mention someone"
               aria-autocomplete="list" aria-controls="mention-list" aria-expanded="false"></textarea>
             {# FR-MESS-008: filled and shown by js/mentions.js while an @name is
                being typed. #}
             <ul class="mention-list" id="mention-list" role="listbox" aria-label="Mention someone" hidden></ul>
           </div>
-          <div class="field">
-            <label for="new_forum_topic">Or start a new topic <span class="muted">(optional)</span></label>
-            <input type="text" id="new_forum_topic" name="new_forum_topic" maxlength="80" />
-          </div>
           <p class="form-error" id="message-error" role="alert" hidden></p>
-          <button type="submit" class="button">Post</button>
+          <div class="composer-footer">
+            <details class="new-topic">
+              <summary>New topic</summary>
+              <label for="new_forum_topic" class="visually-hidden">New topic name</label>
+              <input type="text" id="new_forum_topic" name="new_forum_topic" maxlength="80"
+                placeholder="Topic name, e.g. Food" />
+            </details>
+            <span class="composer-hint muted">⌘↵ to post</span>
+            <button type="submit" class="button">Post</button>
+          </div>
         </form>
       </section>
       {% endif %}
@@ -443,10 +434,16 @@
 {% if can('view') and active_topic %}
 <script src="{{ url_for('static', filename='js/messages.js') }}"></script>
 {% endif %}
+{% if month_view %}
+<script src="{{ url_for('static', filename='js/calendar.js') }}"></script>
+{% endif %}
 {% if can('view') %}
 {# JSON in a non-executable block, read with JSON.parse: names are user text
    and are never interpolated into script. #}
 <script type="application/json" id="mention-members">{{ mention_names | tojson }}</script>
+{# Everyone on the board, and the viewer, for highlighting @mentions in
+   messages that arrive while the page is open (js/messages.js). #}
+<script type="application/json" id="board-members">{{ {"names": board_names, "me": current_user.name} | tojson }}</script>
 <script src="{{ url_for('static', filename='js/mentions.js') }}"></script>
 {% endif %}
 {% endblock %}

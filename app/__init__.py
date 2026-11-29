@@ -149,6 +149,10 @@ def create_app(test_config=None):
     # stored: app/static/resources/ for the defaults, the database for uploads.
     app.jinja_env.globals["image_url"] = image_url
 
+    from .notifications import highlight_mentions
+    # FR-MESS-008: message bodies with their @mentions marked, escaped.
+    app.jinja_env.globals["highlight_mentions"] = highlight_mentions
+
     @app.context_processor
     def notification_context():
         """The header's unread badge, on every signed-in page."""

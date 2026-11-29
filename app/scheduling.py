@@ -108,7 +108,7 @@ def _commitments(user, now):
 # --- EXT-CAL-001 the activity calendar -----------------------------------
 
 CalendarItem = namedtuple("CalendarItem", "kind title start end event")
-Day = namedtuple("Day", "date in_month today items")
+Day = namedtuple("Day", "date in_month today past items")
 MonthView = namedtuple("MonthView", "label weeks previous next")
 NewEvent = namedtuple("NewEvent", "title start_at end_at notes")
 
@@ -164,7 +164,7 @@ class CalendarService:
             return found
 
         weeks = [
-            [Day(day, day.month == month, day == today, on(day)) for day in week]
+            [Day(day, day.month == month, day == today, day < today, on(day)) for day in week]
             for week in stdlib_calendar.Calendar(firstweekday=6).monthdatescalendar(year, month)
         ]
         previous = (year - 1, 12) if month == 1 else (year, month - 1)

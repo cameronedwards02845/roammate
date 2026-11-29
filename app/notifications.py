@@ -259,14 +259,15 @@ def find_mentions(body, members):
 
     members is [(user_id, first_name, last_name)]. "@First Last" always
     works; "@First" works when no one else among them shares that first
-    name, so a mention is never guessed. Case-insensitive, and the name must
-    end there: "@Ada" does not mention Adam.
+    name, so a mention is never guessed. Case-insensitive; the @ must start a
+    word (so an email address is not a mention) and the name must end there:
+    "@Ada" does not mention Adam.
     """
     text = body.lower()
     firsts = Counter((first or "").strip().lower() for _, first, _ in members)
 
     def said(name):
-        return re.search("@" + re.escape(name) + r"(?![\w])", text) is not None
+        return re.search(r"(?<![\w])@" + re.escape(name) + r"(?![\w])", text) is not None
 
     found = []
     for user_id, first, last in members:
@@ -276,6 +277,43 @@ def find_mentions(body, members):
         if (last and said(f"{first} {last}")) or (firsts[first] == 1 and said(first)):
             found.append(user_id)
     return found
+
+
+def mention_names(names):
+    """The @-forms that find_mentions recognises for these member names:
+    every full name, and a first name on its own when nobody else has it.
+    Longest first, so "@Ada Lovelace" wins over "@Ada"."""
+    names = [n.strip() for n in names if n and n.strip()]
+    firsts = Counter(n.split()[0].lower() for n in names)
+    forms = set(names) | {n.split()[0] for n in names if firsts[n.split()[0].lower()] == 1}
+    return sorted(forms, key=len, reverse=True)
+
+
+def highlight_mentions(body, names, me=None):
+    """A message body as safe HTML, with each @mention of a member wrapped in
+    <span class="mention"> (and "mention me" when it names `me`).
+
+    The text is escaped first and only the wrapping is markup, so a message
+    can never inject HTML. js/messages.js does the same for messages that
+    arrive while the page is open.
+    """
+    from markupsafe import Markup, escape
+
+    forms = mention_names(names)
+    if not body or not forms:
+        return escape(body or "")
+    mine = {f.lower() for f in mention_names([me])} if me else set()
+    pattern = re.compile(
+        r"(?<![\w])@(" + "|".join(re.escape(f) for f in forms) + r")(?![\w])", re.IGNORECASE)
+
+    out, last = [], 0
+    for match in pattern.finditer(body):
+        out.append(escape(body[last:match.start()]))
+        css = "mention mention-me" if match.group(1).lower() in mine else "mention"
+        out.append(Markup('<span class="%s">%s</span>') % (css, match.group(0)))
+        last = match.end()
+    out.append(escape(body[last:]))
+    return Markup("").join(out)
 
 
 def record_mentions(message, activity, author):

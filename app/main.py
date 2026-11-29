@@ -613,6 +613,8 @@ def activity(activity_id, forum_topic=None):
         # activity but the viewer, as notifications.find_mentions matches them.
         mention_names=[m.user.name for m in members
                        if m.user_id != user.id and m.user.name],
+        # FR-MESS-008: every member, for highlighting @mentions on the board.
+        board_names=[m.user.name for m in members if m.user.name],
         # FR-MESS-007: the poller asks for changes since this page was made,
         # and ?edit=<id> shows the edit form where the script is not running.
         poll_since=model.utcnow().isoformat(),
@@ -737,6 +739,10 @@ def accept_invite(token):
 
 # --- EXT-CAL-001 to 003 the activity calendar --------------------------------
 
+def _wants_json():
+    return request.accept_mimetypes.best == "application/json"
+
+
 def _calendar(activity_id, **args):
     return redirect(url_for("main.activity", activity_id=activity_id,
                             _anchor="calendar", **args))
@@ -751,9 +757,14 @@ def add_calendar_event(activity_id):
     errors, event = CalendarService.add_event(
         activity_id, flask_login.current_user, form.get("title"),
         form.get("start_at"), form.get("end_at"), form.get("notes"))
+    if errors and NOT_FOUND in errors:
+        abort(404)
+    # js/calendar.js asks for JSON, then re-fetches the panel in place.
+    if _wants_json():
+        if errors:
+            return jsonify(errors=errors), 400
+        return jsonify(month=event.start_at.strftime("%Y-%m")), 201
     if errors:
-        if NOT_FOUND in errors:
-            abort(404)
         _flash_all(errors)
         return _calendar(activity_id, new_title=form.get("title", ""),
                          new_start=form.get("start_at", ""), new_end=form.get("end_at", ""),
@@ -769,11 +780,33 @@ def delete_calendar_event(activity_id, event_id):
     errors, _ = CalendarService.delete_event(activity_id, flask_login.current_user, event_id)
     if errors and NOT_FOUND in errors:
         abort(404)
+    if _wants_json():
+        return (jsonify(errors=errors), 400) if errors else (jsonify(ok=True), 200)
     if errors:
         _flash_all(errors)
     else:
         flash("Removed from the calendar.", "success")
     return _calendar(activity_id)
+
+
+# EXT-CAL-001 the calendar panel on its own, for js/calendar.js: changing
+# month, or showing an event just added, swaps this in without a reload.
+# Members only, like the panel on the page (FR-MESS-004's rule).
+@bp.route("/activity/<activity_id>/calendar/panel")
+@flask_login.login_required
+def calendar_panel(activity_id):
+    activity = _visible_activity_or_404(activity_id)
+    role = _role_in(activity, flask_login.current_user)
+    if not RolePolicy.can(role, "view"):
+        abort(403)
+    return render_template(
+        "main/_calendar_panel.html",
+        activity=activity,
+        month_view=CalendarService.month(activity, request.args.get("month")),
+        new_event=None,
+        can=lambda action: RolePolicy.can(role, action),
+        terminal=ActivityStatusMachine.is_terminal(activity.status),
+    )
 
 
 # EXT-CAL-002 one activity as a download, for adding it to a calendar app
@@ -1076,12 +1109,16 @@ def poll_messages(activity_id, topic_id):
                          model.Message.deleted_at > since)
 
     now = model.utcnow()
-    messages = db.session.execute(
-        db.select(model.Message)
-        .where(model.Message.topic_id == topic.id, changed)
-        .order_by(model.Message.id.asc())
-        .limit(100)
-    ).scalars().all()
+    query = db.select(model.Message).where(model.Message.topic_id == topic.id, changed)
+    if request.args.get("recent") == "1":
+        # Opening a topic in place (js/messages.js): its newest 100, oldest
+        # first, rather than the first 100 it ever had.
+        newest = db.session.execute(
+            query.order_by(model.Message.id.desc()).limit(100)).scalars().all()
+        messages = list(reversed(newest))
+    else:
+        messages = db.session.execute(
+            query.order_by(model.Message.id.asc()).limit(100)).scalars().all()
 
     return jsonify(messages=[_message_json(m) for m in messages], now=now.isoformat())
 

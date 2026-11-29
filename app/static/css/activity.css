@@ -528,6 +528,8 @@ fieldset.field {
 .notification-list .when {
   margin-top: 0.2rem;
   font-size: 0.8rem;
+}
+
 .calendar-head {
   display: flex;
   flex-wrap: wrap;

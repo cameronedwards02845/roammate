@@ -42,10 +42,6 @@ def create_app(test_config=None):
         ),
         # Profile photos are the only upload; cap the request body accordingly.
         MAX_CONTENT_LENGTH=5 * 1024 * 1024,
-        # Where uploaded profile photos land. Overridden in tests so they do
-        # not write into the served static folder.
-        PROFILE_PIC_DIR=None,
-
         # Clerk owns credentials, sessions, email verification, Google OAuth
         # and sign-in rate limiting. See providers.CLERK_REQUIRED_SETTINGS for
         # the dashboard values the requirements depend on.
@@ -147,6 +143,11 @@ def create_app(test_config=None):
             "clerk_enabled": enabled,
             "clerk_problem": message,
         }
+
+    from .images import image_url
+    # Templates turn an image key into a URL the same way wherever it is
+    # stored: app/static/resources/ for the defaults, the database for uploads.
+    app.jinja_env.globals["image_url"] = image_url
 
     @app.context_processor
     def notification_context():

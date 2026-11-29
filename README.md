@@ -252,6 +252,8 @@ What the files cover:
 | `test_session_contents.py` | everything cached in the Flask session stays JSON-serialisable |
 | `test_db_pool.py` | the pool survives Neon suspending an idle compute |
 | `test_notifications.py` | who hears about what, the emails, @mention matching, the tab and its badge |
+| `test_images.py` | uploads are stored in and served from the database, type-checked by content, and never written to disk |
+| `test_static_assets.py` | every stylesheet has balanced braces and no merge markers |
 | `test_message_edit_delete.py` | FR-MESS-007: editing and deleting your own messages, scrubbing deleted text, other boards catching up |
 | `test_ics.py` | iCalendar output: escaping, line folding, UTC times |
 | `test_calendar.py` | EXT-CAL-001…003: planning events, the feed and its revocation, downloads, clashes |
@@ -506,8 +508,11 @@ token ever being written there.
 - Clash flags only know about RoamMate plans, not the rest of someone's
   calendar. Reading their real calendar needs Google OAuth, which needs
   Google's app verification before the public can use it.
-- Uploaded images are written into `app/static/resources/` and are not
-  gitignored, so test uploads show up in `git status`.
+- Uploaded images (profile photos, activity images) are stored in the
+  `images` table rather than on disk (`app/images.py`), because the
+  deployment's filesystem is read-only. They count toward the database's
+  storage (0.5 GB on Neon's free plan); each is capped at 5 MB. EXIF data,
+  including GPS, is not yet stripped (NFR-SECU-008).
 - `roammate.js`, `resources/logo.png`, `logo-full.png` and the default
   profile photo `Defaultpfp.png` are referenced but not in the repo, so those
   requests 404.

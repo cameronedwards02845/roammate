@@ -6,7 +6,7 @@
   {# FR-ACE-001: no image means the standard placeholder. A block rather than
      model.DEFAULT_ACTIVITY_IMAGE, which is not in the repo yet. #}
   {% if activity.image_key %}
-  <img src="{{ url_for('static', filename='resources/' ~ activity.image_key) }}" alt="" />
+  <img src="{{ image_url(activity.image_key) }}" alt="" />
   {% else %}
   <div class="image-placeholder" aria-hidden="true">{{ activity.activity_type.name if activity.activity_type else activity.title[:1] }}</div>
   {% endif %}

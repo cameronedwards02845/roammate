@@ -55,6 +55,7 @@ from .activities import (
 from .activity_rules import SCHOOL_YEARS, ActivityStatusMachine, RolePolicy
 from .participation import JOINED, ParticipationService
 from .feed import FeedService
+from .images import ImageService, image_url
 from .invitations import InvitationService, token_for
 from .messaging import MessageService
 from .notifications import NotificationService, describe, record_mentions
@@ -133,23 +134,11 @@ def _visible_activity_or_404(activity_id):
 def _save_activity_image(upload):
     """Store an activity image. Returns (key, errors).
 
-    NFR-SECU-008: the key is random rather than taken from the upload, so two
-    activities cannot overwrite each other and keys are not guessable.
+    In the database (app/images.py), not on disk: the deployment's
+    filesystem is read-only. Joins the request's transaction, so an image
+    sent with a refused form is rolled back with it (NFR-SECU-008).
     """
-    _, extension = os.path.splitext(secure_filename(upload.filename))
-    extension = extension.lower()
-    if extension not in ALLOWED_IMAGE_EXTENSIONS:
-        return None, ["Activity images must be a PNG, JPG, GIF or WEBP image."]
-
-    key = f"{uuid.uuid4().hex}{extension}"
-    directory = current_app.config.get("ACTIVITY_IMAGE_DIR") or os.path.join(
-        current_app.static_folder, "resources")
-    os.makedirs(directory, exist_ok=True)
-    upload.save(os.path.join(directory, key))
-    return key, []
-    # GAP (NFR-SECU-008): still missing the size check and the re-encode that
-    #   strips EXIF, including GPS. The design puts both in a shared
-    #   ImageService that this and auth._save_profile_pic should both call.
+    return ImageService.store(upload, flask_login.current_user)
 
 
 def _finalized(activity):
@@ -255,6 +244,26 @@ def _render_form(activity, values, status=200):
         school_years=SCHOOL_YEARS,
         genders=GENDER_OPTIONS,
     ), status
+
+
+# --- uploaded images ---------------------------------------------------------
+
+# Profile photos and activity images stored by app/images.py. Signed-in users
+# only (the default gate), with the type sniffed at upload, nosniff so a
+# browser never second-guesses it, and cached for good because a key is never
+# reused for different bytes.
+@bp.route("/media/<key>")
+@flask_login.login_required
+def media(key):
+    image = ImageService.get(key)
+    if image is None:
+        abort(404)
+    response = make_response(image.data)
+    response.mimetype = image.content_type
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Content-Disposition"] = "inline"
+    response.headers["Cache-Control"] = "private, max-age=31536000, immutable"
+    return response
 
 
 # --- FR-AD-001 home feed -----------------------------------------------------
@@ -372,8 +381,8 @@ def form():
 # FR-ACE-001 create an activity; FR-ACE-002 defaults to OPEN;
 # FR-ACE-003 creator becomes the Admin; FR-ACE-004 field validation. All four
 # are ActivityService.create's; a refused form is shown again with its input.
-# GAP (NFR-SECU-008): the image is saved before the activity is validated, so
-#   a refused form can leave an unused image behind.
+# NFR-SECU-008: an uploaded image joins create()'s transaction, so a refused
+# form rolls it back rather than leaving it behind.
 @bp.route("/activity", methods=["POST"])
 @flask_login.login_required
 def new_activity():
@@ -408,6 +417,8 @@ def edit_activity_form(activity_id):
 @flask_login.login_required
 def edit_activity(activity_id):
     user = flask_login.current_user
+    previous = ActivityService.get_visible(activity_id, user)
+    previous_image = previous.image_key if previous else None
     errors, changes = _activity_fields(request.form, request.files)
     if not errors:
         errors, result = ActivityService.update(activity_id, user, changes)
@@ -418,6 +429,11 @@ def edit_activity(activity_id):
         activity = _visible_activity_or_404(activity_id)
         values = _values_from_form(request.form, base=_values_from_activity(activity))
         return _render_form(activity, values, status=400)
+
+    # A replaced image is no longer shown anywhere.
+    if changes.get("image_key") and previous_image and previous_image != changes["image_key"]:
+        ImageService.discard(previous_image)
+        db.session.commit()
 
     if result.seats_added:
         _, promoted = ParticipationService.fill_seats(activity_id, user)
@@ -1141,7 +1157,7 @@ def _follow_list(user_id, count_on, list_side):
             "id": user.id,
             "name": user.name,
             "school_year": user.school_year,
-            "photo_url": url_for("static", filename="resources/" + user.profile_photo),
+            "photo_url": image_url(user.profile_photo),
             "profile_url": url_for("main.profile", user_id=user.id),
         }
         for user in users

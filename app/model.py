@@ -1,7 +1,8 @@
 """The PostgreSQL schema from the design doc's Data Design section.
 
 All 21 tables, with the constraints the design states, plus the calendar
-table (CalendarEvent) that app/scheduling.py adds beyond it. Business invariants the
+table (CalendarEvent) that app/scheduling.py adds beyond it and the uploaded
+images table (StoredImage, app/images.py). Business invariants the
 database can check are enforced here as well as in the services, so a service
 bug cannot corrupt a seat count or create a second admin (NFR-REL-005).
 
@@ -747,6 +748,34 @@ class OutboxEvent(db.Model):
     created_at = db.Column(db.DateTime(timezone=True), default=utcnow, nullable=False)
     processed_at = db.Column(db.DateTime(timezone=True))
     attempts = db.Column(db.Integer, default=0, nullable=False)
+
+
+class StoredImage(db.Model):
+    """Uploaded profile photos and activity images (app/images.py).
+
+    In the database rather than on disk because the deployment's filesystem
+    is read-only. `key` is the value User.profile_photo_key and
+    Activity.image_key hold.
+
+    No row-level security policy: an image is fetched by its key, which is
+    128 random bits and appears only on pages already scoped to the viewer's
+    university, and main.media still requires a signed-in user.
+    """
+
+    __tablename__ = "images"
+    __table_args__ = (
+        CheckConstraint("size > 0", name="ck_image_size"),
+    )
+
+    key = db.Column(db.String(64), primary_key=True)
+    content_type = db.Column(db.String(40), nullable=False)
+    data = db.Column(db.LargeBinary, nullable=False)
+    size = db.Column(db.Integer, nullable=False)
+    # Kept when the uploader is deleted, so an activity's image survives its
+    # creator; their own profile photo is removed explicitly on deletion.
+    uploaded_by = db.Column(db.String(36),
+                            db.ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = db.Column(db.DateTime(timezone=True), default=utcnow, nullable=False)
 
 
 class VerificationToken(db.Model):

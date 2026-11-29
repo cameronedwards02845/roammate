@@ -434,3 +434,95 @@ def test_the_home_and_activity_pages_flag_clashes(client, me, peer, make_activit
     assert "Clashes with My trip" in client.get("/").get_data(as_text=True)
     assert "Clashes with My trip" in client.get(
         f"/activity/{other.id}").get_data(as_text=True)
+
+
+# --- the live calendar (js/calendar.js) -----------------------------------------
+
+def panel(client, activity, month):
+    return client.get(f"/activity/{activity.id}/calendar/panel?month={month}")
+
+
+def test_the_panel_can_be_fetched_on_its_own_for_any_month(client, me, make_activity):
+    activity = make_activity(start=datetime.datetime(2030, 3, 14, 18, 0))
+    response = panel(client, activity, "2030-04")
+
+    assert response.status_code == 200
+    body = response.get_data(as_text=True)
+    assert "<html" not in body                              # a fragment, not a page
+    assert "April 2030" in body
+    assert 'data-current-month="2030-04"' in body
+    assert 'data-month="2030-03"' in body and 'data-month="2030-05"' in body
+
+
+def test_the_panel_is_for_members_only(client, me, peer, make_activity):
+    theirs = make_activity(admin=peer)
+    assert panel(client, theirs, "2030-01").status_code == 403
+
+
+def test_events_carry_what_the_popup_shows(client, me, make_activity):
+    activity = make_activity(start=datetime.datetime(2030, 3, 14, 18, 0))
+    db.session.add(model.CalendarEvent(
+        activity_id=activity.id, title="Gear check", created_by=me.id,
+        notes='Bring <b>tents</b> & "stoves"',
+        start_at=datetime.datetime(2030, 3, 10, 17, 0),
+        end_at=datetime.datetime(2030, 3, 10, 18, 30)))
+    db.session.commit()
+
+    body = panel(client, activity, "2030-03").get_data(as_text=True)
+
+    assert 'data-title="Gear check"' in body
+    assert 'data-when="Sun Mar 10 · 5:00 PM – 6:30 PM"' in body
+    assert 'data-where="Thwing Center"' in body
+    assert f'data-by="Added by {me.name}"' in body
+    # Escaped in the attribute; the script then shows it with textContent.
+    assert 'data-notes="Bring &lt;b&gt;tents&lt;/b&gt; &amp; &#34;stoves&#34;"' in body
+    assert "<b>tents</b>" not in body
+
+
+def test_organizers_can_plan_and_remove_attendees_cannot(client, me, peer, make_activity):
+    mine = make_activity(start=datetime.datetime(2030, 3, 14, 18, 0))
+    theirs = make_activity(admin=peer, start=datetime.datetime(2030, 3, 14, 18, 0))
+    join(theirs, me)
+    for activity, creator in ((mine, me), (theirs, peer)):
+        db.session.add(model.CalendarEvent(
+            activity_id=activity.id, title="Meetup", created_by=creator.id,
+            start_at=datetime.datetime(2030, 3, 10, 17, 0),
+            end_at=datetime.datetime(2030, 3, 10, 18, 0)))
+    db.session.commit()
+
+    organizer = panel(client, mine, "2030-03").get_data(as_text=True)
+    attendee = panel(client, theirs, "2030-03").get_data(as_text=True)
+
+    assert "calendar-grid plannable" in organizer and "data-remove-url" in organizer
+    assert "calendar-grid plannable" not in attendee and "data-remove-url" not in attendee
+    assert 'id="calendar-dialog"' in client.get(f"/activity/{mine.id}").get_data(as_text=True)
+    assert 'id="calendar-dialog"' not in client.get(f"/activity/{theirs.id}").get_data(as_text=True)
+
+
+def test_adding_and_removing_answer_json_for_the_script(client, me, make_activity):
+    activity = make_activity()
+    start = SOON - timedelta(days=2)
+    added = client.post(f"/activity/{activity.id}/calendar/events", headers={"Accept": "application/json"},
+                        data={"title": "Gear check", "start_at": fmt(start),
+                              "end_at": fmt(start + timedelta(hours=1))})
+    assert added.status_code == 201
+    assert added.get_json() == {"month": start.strftime("%Y-%m")}
+
+    refused = client.post(f"/activity/{activity.id}/calendar/events", headers={"Accept": "application/json"},
+                          data={"title": "", "start_at": fmt(start), "end_at": fmt(start)})
+    assert refused.status_code == 400
+    assert "Give the event a title." in refused.get_json()["errors"]
+
+    event = db.session.execute(db.select(model.CalendarEvent)).scalar_one()
+    removed = client.post(f"/activity/{activity.id}/calendar/events/{event.id}/delete",
+                          headers={"Accept": "application/json"})
+    assert removed.get_json() == {"ok": True}
+    assert db.session.execute(db.select(model.CalendarEvent)).first() is None
+
+
+def test_the_page_loads_the_calendar_script(client, me, make_activity):
+    activity = make_activity()
+    page = client.get(f"/activity/{activity.id}").get_data(as_text=True)
+    assert "js/calendar.js" in page
+    assert 'id="calendar-popover"' in page
+    assert f'data-panel-url="/activity/{activity.id}/calendar/panel"' in page

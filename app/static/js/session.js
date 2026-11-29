@@ -53,6 +53,13 @@
 
   window.addEventListener('load', load);
 
+  // For scripts that POST with fetch instead of submitting a form (the
+  // calendar, js/calendar.js): renew first, so the request carries a live
+  // token. Resolves after at most RENEW_TIMEOUT_MS either way.
+  window.RoamMateSession = {
+    renew: function () { return withTimeout(renew(), RENEW_TIMEOUT_MS); }
+  };
+
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState === 'visible') renew();
   });

@@ -94,7 +94,7 @@ def test_the_author_edits_a_message_and_it_is_marked_edited(client, me, activity
     assert (data["body"], data["edited"], data["deleted"]) == ("See you at 6", True, False)
     assert message.edited_at is not None
     page = client.get(f"/activity/{activity.id}").get_data(as_text=True)
-    assert "See you at 6" in page and "(edited)" in page
+    assert "See you at 6" in page and '<span class="edited">edited</span>' in page
 
 
 def test_saving_it_unchanged_is_not_an_edit(client, me, activity):
@@ -297,3 +297,42 @@ def test_only_the_author_gets_edit_controls_from_a_poll(client, me, make_user, a
     by_body = {m["body"]: m for m in poll(client, activity, after=0)["messages"]}
     assert "edit_url" in by_body["mine"] and "delete_url" in by_body["mine"]
     assert "edit_url" not in by_body["Grace's"]
+
+
+# --- switching topic in place (js/messages.js) ----------------------------------------
+
+def test_recent_returns_a_topics_newest_messages_oldest_first(client, me, activity):
+    topic = activity.topics[0]
+    for i in range(105):
+        db.session.add(model.Message(topic_id=topic.id, author_id=me.id, body=f"m{i}"))
+    db.session.commit()
+
+    recent = poll(client, activity, after=0, recent=1)["messages"]
+    first = poll(client, activity, after=0)["messages"]
+
+    assert [m["body"] for m in recent][:2] == ["m5", "m6"] and recent[-1]["body"] == "m104"
+    assert first[0]["body"] == "m0" and len(first) == 100     # the plain poll is unchanged
+
+
+def test_topic_tabs_carry_what_the_script_needs(client, me, activity):
+    client.post(f"/activity/{activity.id}/message",
+                data={"message-content": "hi", "new_forum_topic": "Food"})
+    page = client.get(f"/activity/{activity.id}").get_data(as_text=True)
+
+    for topic in activity.topics:
+        assert f'data-topic="{topic.name}"' in page
+        assert f'data-poll-url="/activity/{activity.id}/topic/{topic.id}/messages"' in page
+    assert 'aria-current="page"' in page
+
+
+def test_mentions_are_highlighted_and_escaped_on_the_board(client, me, make_user, activity):
+    grace = make_user()
+    MembershipManager.add(activity, grace.id, ATTENDEE)
+    db.session.commit()
+    post(client, activity, "@Grace Hopper <b>bold</b> and @Ada")
+
+    page = client.get(f"/activity/{activity.id}").get_data(as_text=True)
+
+    assert '<span class="mention">@Grace Hopper</span>' in page
+    assert '<span class="mention mention-me">@Ada</span>' in page   # me = Ada Lovelace
+    assert "&lt;b&gt;bold&lt;/b&gt;" in page and "<b>bold</b>" not in page

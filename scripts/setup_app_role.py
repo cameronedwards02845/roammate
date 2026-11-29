@@ -45,7 +45,7 @@ WRITABLE = (
     "finalized_fields", "join_requests", "waitlist_entries", "invitations",
     "saved_activities", "forum_topics", "messages", "message_mentions",
     "notifications", "outbox_events", "verification_tokens",
-    "calendar_events",
+    "calendar_events", "images",
 )
 READ_ONLY = ("universities", "activity_types", "alembic_version")
 # NFR-SECU-012: the audit log is append-only, so the application gets INSERT

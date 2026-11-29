@@ -24,6 +24,7 @@ from . import db
 from . import universities
 from .validators import MAX_DESC_LENGTH
 from .ratelimit import rate_limit
+from .images import ImageService
 from .services import AccountDeletionService, AuthService, DataExportService
 from .validators import RegistrationValidator
 
@@ -82,6 +83,9 @@ VERIFICATION_EXEMPT = PUBLIC_ENDPOINTS | {
 ONBOARDING_EXEMPT = VERIFICATION_EXEMPT | {
     "auth.signup2",
     "auth.signup2_post",
+    # The header shows the photo picked during step 2 before the rest of
+    # registration is done.
+    "main.media",
 }
 
 
@@ -178,22 +182,13 @@ def _flash_all(messages):
 
 
 def _save_profile_pic(upload):
-    """Store an upload under a unique name. Returns (filename, errors).
+    """Store an uploaded profile photo. Returns (key, errors).
 
-    The name is randomised rather than taken from the upload so two users
-    cannot overwrite each other's photo.
+    In the database (app/images.py), not on disk: the deployment's
+    filesystem is read-only, which made every upload a 500. Joins the
+    request's transaction, so a refused form leaves nothing behind.
     """
-    _, extension = os.path.splitext(secure_filename(upload.filename))
-    extension = extension.lower()
-    if extension not in ALLOWED_IMAGE_EXTENSIONS:
-        return None, ["Profile pictures must be a PNG, JPG, GIF or WEBP image."]
-
-    filename = f"{uuid.uuid4().hex}{extension}"
-    directory = current_app.config.get("PROFILE_PIC_DIR") or os.path.join(
-        current_app.static_folder, "resources")
-    os.makedirs(directory, exist_ok=True)
-    upload.save(os.path.join(directory, filename))
-    return filename, []
+    return ImageService.store(upload, flask_login.current_user)
 
 
 # --- registration step 1: Clerk (FR-AUTH-001, 002, 003, 015, 016, 018) ------
@@ -266,13 +261,14 @@ def signup2():
 def signup2_post():
     user = flask_login.current_user
 
-    # Validate before writing any upload to disk, so a rejected submission
-    # leaves no orphaned file behind.
+    # The photo joins this request's transaction (app/images.py), so a
+    # rejected submission is rolled back with it and leaves nothing behind.
     upload = request.files.get("profile_pic")
     filename = None
     if upload and upload.filename:
         filename, upload_errors = _save_profile_pic(upload)
         if upload_errors:
+            db.session.rollback()
             _flash_all(upload_errors)
             return redirect(url_for("auth.signup2"))
 
@@ -286,6 +282,7 @@ def signup2_post():
         profile_pic_filename=filename,
     )
     if errors:
+        db.session.rollback()
         _flash_all(errors)
         return redirect(url_for("auth.signup2"))
 
@@ -456,8 +453,11 @@ def edit_profile_post():
     if upload and upload.filename:
         filename, errors = _save_profile_pic(upload)
         if errors:
+            db.session.rollback()
             _flash_all(errors)
             return redirect(url_for("auth.edit_profile"))
+        # The photo it replaces is no longer shown anywhere.
+        ImageService.discard(user.profile_photo_key)
         user.profile_photo_key = filename
 
     db.session.commit()

@@ -16,7 +16,7 @@
                 {# FR-AUTH-012: the profile picture is changeable at any time. #}
                 {% if current_user.profile_photo and current_user.profile_photo != 'None' and current_user.profile_photo.strip() != '' %}
                     <img class="profile-photo"
-                        src="{{ url_for('static', filename='resources/' ~ current_user.profile_photo) }}"
+                        src="{{ image_url(current_user.profile_photo) }}"
                         alt="Current profile picture"
                         onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';" />
                     <div class="profile-photo profile-avatar-placeholder" style="display: none;">

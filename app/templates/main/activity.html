@@ -30,7 +30,7 @@
     <div>
       <section class="panel">
         {% if activity.image_key %}
-        <img class="activity-image" src="{{ url_for('static', filename='resources/' ~ activity.image_key) }}" alt="" />
+        <img class="activity-image" src="{{ image_url(activity.image_key) }}" alt="" />
         {% endif %}
         <p>{{ activity.description }}</p>
         <dl class="facts">

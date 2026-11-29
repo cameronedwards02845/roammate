@@ -42,7 +42,7 @@
         </a>
         <a href="{{ url_for('main.profile', user_id=current_user.id) }}" class="header-profile-link">
           {% if current_user.profile_photo and current_user.profile_photo != 'None' and current_user.profile_photo.strip() != '' %}
-            <img src="{{ url_for('static', filename='resources/' ~ current_user.profile_photo) }}" alt="Profile"
+            <img src="{{ image_url(current_user.profile_photo) }}" alt="Profile"
               class="header-icon"
               onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';" />
             <div class="header-icon header-avatar-placeholder" style="display: none;">

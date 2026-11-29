@@ -211,7 +211,9 @@ def test_profile_picture_can_be_changed_later(client):
     import io
     client.post("/auth/signup2", data=complete_profile_form())
     response = client.post("/auth/edit-profile", data={
-        "profile_pic": (io.BytesIO(b"not-really-a-png"), "me.png"),
+        # Real PNG bytes: the type comes from the content (app/images.py),
+        # so a file merely named .png is refused.
+        "profile_pic": (io.BytesIO(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32), "me.png"),
     }, content_type="multipart/form-data")
     assert response.status_code == 302
 

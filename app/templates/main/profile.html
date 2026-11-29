@@ -15,7 +15,7 @@
     <div class="profile-container">
         {% if user.profile_photo and user.profile_photo != 'None' and user.profile_photo.strip() != '' %}
             <img class="profile-photo"
-                src="{{ url_for('static', filename='resources/' ~ user.profile_photo) }}"
+                src="{{ image_url(user.profile_photo) }}"
                 alt="{{ user.name }}"
                 onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';" />
             <div class="profile-photo profile-avatar-placeholder" style="display: none;">

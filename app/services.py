@@ -219,6 +219,10 @@ class AccountDeletionService:
             current_app.logger.error("Clerk deletion failed for %s: %s", provider_user_id, error)
             return ["Could not delete your account. Please try again later."], False
 
+        # The profile photo is the user's own data; activity images they
+        # uploaded stay with the activity (StoredImage.uploaded_by is nulled).
+        from .images import ImageService
+        ImageService.discard(user.profile_photo_key)
         db.session.delete(user)
         db.session.commit()
         SessionManager.end()

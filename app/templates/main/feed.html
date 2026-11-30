@@ -20,9 +20,9 @@
   <div class="card-grid">
     {% for item in items %}
     {% set activity = item.activity %}
-    <div>
+    <div class="feed-item">
       {% include 'main/_activity_card.html' %}
-      {% if item.reasons %}<p class="muted">{{ item.reasons | join(' · ') }}</p>{% endif %}
+      <p class="muted feed-reasons">{{ item.reasons | join(' · ') }}</p>
     </div>
     {% endfor %}
   </div>

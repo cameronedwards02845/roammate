@@ -22,7 +22,7 @@
     {% if activity.destinations %}
     <p class="muted">To {{ activity.destinations | map(attribute='text') | join(', ') }}</p>
     {% endif %}
-    <p>{{ activity.description | truncate(110) }}</p>
+    <p class="description">{{ activity.description | truncate(110) }}</p>
     <p class="muted">{{ activity.attendee_count }} / {{ activity.max_attendees }} going</p>
   </div>
 </a>

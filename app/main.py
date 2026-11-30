@@ -173,9 +173,11 @@ def _conflicts_for(activities):
     return ConflictChecker.for_user(flask_login.current_user, activities)
 
 
-# FR-AD-006: activities per page of the home feed and of browse.
-FEED_PAGE_SIZE = 12
+# FR-AD-006: activities per page of browse.
 BROWSE_PAGE_SIZE = 24
+# The home page's "New at ..." row: one more than the widest grid fits in a
+# row (5), so the row is always full; CSS hides what wraps (activity.css).
+LATEST_ON_HOME = 6
 
 
 def _paged(query, size):
@@ -300,8 +302,8 @@ def media(key):
 # --- FR-AD-001 home feed -----------------------------------------------------
 
 # FR-AD-001 latest OPEN activities, viewer's university only; FR-AD-004 card
-# contents (template); FR-AD-006 infinite scroll: ?cursor= is the next page,
-# and with partial=1 just its cards, as JSON.
+# contents (template). One row of them: browse has the rest, with infinite
+# scroll (FR-AD-006).
 @bp.route("/")
 @flask_login.login_required
 def index():
@@ -313,13 +315,15 @@ def index():
     if pending_invite:
         return redirect(url_for("main.invite", token=pending_invite))
 
-    # Not yet over, as in browse (participation.joinable_by).
-    latest_activities, next_url = _paged(_university_scoped(
-        db.select(model.Activity).where(model.Activity.status == model.STATUS_OPEN,
-                                        model.Activity.end_at > local_now())
-    ), FEED_PAGE_SIZE)
-    if request.args.get("partial") == "1":
-        return _card_page(latest_activities, next_url, _conflicts_for(latest_activities))
+    # One row of the newest, not yet over (as in browse, participation.
+    # joinable_by); "See everything you can join" leads to the rest.
+    latest_activities = db.session.execute(
+        _university_scoped(db.select(model.Activity))
+        .where(model.Activity.status == model.STATUS_OPEN,
+               model.Activity.end_at > local_now())
+        .order_by(model.Activity.created_at.desc(), model.Activity.id.desc())
+        .limit(LATEST_ON_HOME)
+    ).scalars().all()
 
     # The viewer's own activities that are still going ahead, soonest first.
     my_activities = db.session.execute(
@@ -338,7 +342,7 @@ def index():
          *(item.activity for item in for_you)])
 
     return render_template("main/index.html", latest_activities=latest_activities,
-                           next_url=next_url, my_activities=my_activities,
+                           my_activities=my_activities,
                            saved_activities=saved_activities,
                            for_you=for_you, conflicts=conflicts)
 

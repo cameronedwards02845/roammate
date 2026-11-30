@@ -524,7 +524,90 @@ fieldset.field {
 .card-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  /* Every row as tall as the tallest, so every card in a grid is the same
+     size; the clamps below keep that height from being set by one long
+     description. */
+  grid-auto-rows: 1fr;
   gap: 1rem;
+}
+
+.card h4 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+
+/* Who, from where, to where, how many: one line each. */
+.card .body > p.muted {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.card .description {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+}
+
+/* The feed's "why you're seeing this", under each card: always two lines
+   tall, so the cards above stay the same size. */
+.feed-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.feed-item > .card {
+  flex: 1;
+}
+
+.feed-reasons {
+  margin: 0;
+  min-height: calc(2 * 1.4em);
+  font-size: 0.85rem;
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+
+/* A grid that shows only its first row: the home page's "New at ...".
+   Cards are at least 240px with 1rem gaps (.card-grid), so n columns fit
+   from n * 240px + (n - 1) * 16px; at each width, show that many cards.
+   The server sends one more than the widest row holds. */
+.card-grid.one-row {
+  container-type: inline-size;
+}
+
+.card-grid.one-row > :nth-child(n + 2) {
+  display: none;
+}
+
+@container (min-width: 496px) {
+  .card-grid.one-row > :nth-child(-n + 2) { display: flex; }
+}
+
+@container (min-width: 752px) {
+  .card-grid.one-row > :nth-child(-n + 3) { display: flex; }
+}
+
+@container (min-width: 1008px) {
+  .card-grid.one-row > :nth-child(-n + 4) { display: flex; }
+}
+
+@container (min-width: 1264px) {
+  .card-grid.one-row > :nth-child(-n + 5) { display: flex; }
+}
+
+@container (min-width: 1520px) {
+  .card-grid.one-row > :nth-child(-n + 6) { display: flex; }
 }
 
 /* FR-AD-006: the end of a paged grid (main/_load_more.html). */

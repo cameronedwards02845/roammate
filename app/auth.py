@@ -21,12 +21,13 @@ import flask_login
 from werkzeug.utils import secure_filename
 
 from . import db
+from . import model
 from . import universities
-from .validators import MAX_DESC_LENGTH
+from .activity_rules import SCHOOL_YEARS
 from .ratelimit import rate_limit
 from .images import ImageService
 from .services import AccountDeletionService, AuthService, DataExportService
-from .validators import RegistrationValidator
+from .validators import MAX_DESC_LENGTH, RegistrationValidator, ProfileExtrasValidator, ALLOWED_PREF_GENDERS
 
 bp = Blueprint("auth", __name__, url_prefix="/auth")
 
@@ -129,6 +130,23 @@ def require_authentication():
 
     return None
 
+
+def _load_or_init_preference(user):
+    pref = db.session.execute(
+        db.select(model.UserPreference).where(model.UserPreference.user_id == user.id)
+    ).scalar_one_or_none()
+    if pref is None:
+        pref = model.UserPreference(user_id=user.id)
+        db.session.add(pref)
+    return pref
+
+
+def _load_external_links(user):
+    return db.session.execute(
+        db.select(model.ExternalLink)
+        .where(model.ExternalLink.user_id == user.id)
+        .order_by(model.ExternalLink.id.asc())
+    ).scalars().all()
 
 def _clerk_session_may_exist():
     """Whether the browser says it holds a Clerk session.
@@ -411,54 +429,116 @@ def export_data():
 @bp.route("/edit-profile", methods=["GET"])
 @flask_login.login_required
 def edit_profile():
+    user = flask_login.current_user
+    pref = _load_or_init_preference(user)
+    db.session.flush()
+    external_links = _load_external_links(user)
+
     return render_template(
         "main/edit_profile.html",
         universities=universities.search(),
         countries=universities.countries(),
         today=date.today().isoformat(),
         max_desc_length=MAX_DESC_LENGTH,
+        pref=pref,
+        external_links=external_links,
+        genders=ALLOWED_PREF_GENDERS,
+        school_years=SCHOOL_YEARS,
     )
 
 
 @bp.route("/edit-profile", methods=["POST"])
 @flask_login.login_required
 def edit_profile_post():
-    """Edit the fields FR-PROF-002 permits.
-
-    Email, university and birthday are deliberately NOT editable here. The SRS
-    Design and Implementation Constraints and FR-PROF-002 both forbid it, and
-    the design doc's ProfileService "rejects edits to email, university and
-    birthday" -- age is derived from birthday (FR-PROF-003), so an editable
-    birthday would let a user move themselves out of the 18+ check they
-    already passed at registration (FR-AUTH-005), and university is the
-    isolation boundary for FR-PROF-009. Any such field arriving in the form is
-    ignored rather than trusted.
+    """Edit permitted profile fields, activity preferences (FR-PROF-007),
+    and external links (FR-PROF-008). Email, university and birthday stay locked.
     """
     user = flask_login.current_user
+    errors = []
 
     description = request.form.get("description")
     if description is not None:
-        errors = RegistrationValidator.check_description(description)
-        if errors:
-            _flash_all(errors)
-            return redirect(url_for("auth.edit_profile"))
-        user.description = description
+        desc_errors = RegistrationValidator.check_description(description)
+        if desc_errors:
+            errors.extend(desc_errors)
+        else:
+            user.description = description
 
     for field in ("gender", "school_year"):
         value = request.form.get(field)
         if value:
             setattr(user, field, value)
 
+    # FR-PROF-007: activity preferences
+    pref = _load_or_init_preference(user)
+    pref_errors, cleaned_pref = ProfileExtrasValidator.validate_preferences(
+        genders_raw=request.form.getlist("pref_genders"),
+        min_age_raw=request.form.get("pref_min_age"),
+        max_age_raw=request.form.get("pref_max_age"),
+        min_year_raw=request.form.get("pref_min_year"),
+        max_year_raw=request.form.get("pref_max_year"),
+        interests_raw=request.form.get("pref_interests"),
+    )
+    if pref_errors:
+        errors.extend(pref_errors)
+    else:
+        for attr, val in cleaned_pref.items():
+            setattr(pref, attr, val)
+
+    # FR-PROF-008: remove selected links and add a new one if submitted
+    remove_ids = {
+        link_id.strip()
+        for link_id in request.form.getlist("remove_link_ids")
+        if link_id and link_id.strip()
+    }
+    new_platform = request.form.get("new_link_platform", "")
+    new_value = request.form.get("new_link_value", "")
+    new_link_row = None
+
+    if (new_platform or "").strip() or (new_value or "").strip():
+        link_errors, cleaned_link = ProfileExtrasValidator.validate_external_link(
+            new_platform, new_value
+        )
+        if link_errors:
+            errors.extend(link_errors)
+        else:
+            new_link_row = model.ExternalLink(
+                user_id=user.id,
+                platform=cleaned_link[0],
+                url_or_handle=cleaned_link[1],
+            )
+
+    # Profile photo replacement (existing behavior)
     upload = request.files.get("profile_pic")
+    old_photo_key = user.profile_photo_key
+    new_photo_key = None
     if upload and upload.filename:
-        filename, errors = _save_profile_pic(upload)
-        if errors:
-            db.session.rollback()
-            _flash_all(errors)
-            return redirect(url_for("auth.edit_profile"))
-        # The photo it replaces is no longer shown anywhere.
-        ImageService.discard(user.profile_photo_key)
-        user.profile_photo_key = filename
+        new_photo_key, upload_errors = _save_profile_pic(upload)
+        if upload_errors:
+            errors.extend(upload_errors)
+        else:
+            user.profile_photo_key = new_photo_key
+
+    if errors:
+        db.session.rollback()
+        _flash_all(errors)
+        return redirect(url_for("auth.edit_profile"))
+
+    if remove_ids:
+        links_to_delete = db.session.execute(
+            db.select(model.ExternalLink).where(
+                model.ExternalLink.user_id == user.id,
+                model.ExternalLink.id.in_(remove_ids),
+            )
+        ).scalars().all()
+        for row in links_to_delete:
+            db.session.delete(row)
+
+    if new_link_row is not None:
+        db.session.add(new_link_row)
+
+    if new_photo_key and old_photo_key and old_photo_key != new_photo_key:
+        ImageService.discard(old_photo_key)
 
     db.session.commit()
     flash("Profile updated.")

@@ -101,14 +101,62 @@
         </section>
         {% endif %}
 
-        {# FR-PROF-008: External social and messaging contacts #}
-        {% if user.social_links %}
-        <h3>Social Contacts</h3>
-        <ul class="social-links-list">
-            {% for platform, link in user.social_links.items() %}
-            <li><a href="{{ link }}" target="_blank" rel="noopener noreferrer">{{ platform | capitalize }}</a></li>
-            {% endfor %}
-        </ul>
+        {# FR-PROF-007: Activity preferences #}
+        {% if preference and (
+            preference.interests
+            or preference.min_age is not none
+            or preference.max_age is not none
+            or preference.min_year
+            or preference.max_year
+            or preference.preferred_genders
+        ) %}
+        <section class="profile-preferences">
+            <h3>Activity Preferences</h3>
+            {% if preference.interests %}
+            <p><strong>Interests:</strong> {{ preference.interests }}</p>
+            {% endif %}
+            {% if preference.min_age is not none or preference.max_age is not none %}
+            <p>
+                <strong>Age range:</strong>
+                {{ preference.min_age if preference.min_age is not none else 'Any' }}
+                &ndash;
+                {{ preference.max_age if preference.max_age is not none else 'Any' }}
+            </p>
+            {% endif %}
+            {% if preference.min_year or preference.max_year %}
+            <p>
+                <strong>School year:</strong>
+                {{ preference.min_year or 'Any' }}
+                &ndash;
+                {{ preference.max_year or 'Any' }}
+            </p>
+            {% endif %}
+            {% if preference.preferred_genders %}
+            <p><strong>Preferred genders:</strong> {{ preference.preferred_genders }}</p>
+            {% endif %}
+        </section>
+        {% endif %}
+
+        {# FR-PROF-008, NFR-SECU-005: External social, escaped, and scheme-checked #}
+        {% set links = external_links if external_links is defined else user.external_links %}
+        {% if links %}
+        <section class="profile-links">
+            <h3>Social Contacts</h3>
+            <ul class="social-links-list">
+                {% for item in links %}
+                {% set val = (item.url_or_handle or '') | trim %}
+                {% set val_lower = val | lower %}
+                <li>
+                    <strong>{{ item.platform }}:</strong>
+                    {% if val_lower.startswith('https://') or val_lower.startswith('http://') %}
+                    <a href="{{ val }}" target="_blank" rel="noopener noreferrer nofollow">{{ val }}</a>
+                    {% else %}
+                    <span>{{ val }}</span>
+                    {% endif %}
+                </li>
+                {% endfor %}
+            </ul>
+        </section>
         {% endif %}
 
         {% if current_user.id == user.id %}

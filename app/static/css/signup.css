@@ -237,7 +237,7 @@
   color: var(--brand, #0f3d3e);
   background: transparent;
   border: 2px solid var(--brand, #0f3d3e);
-  border-radius: 999px;
+  border-radius: var(--standard-border-radius);
   cursor: pointer;
 }
 
@@ -300,7 +300,7 @@
   color: #fff;
   background: var(--brand, #0f3d3e);
   border: 2px solid var(--brand, #0f3d3e);
-  border-radius: 999px;
+  border-radius: var(--standard-border-radius);
   cursor: pointer;
 }
 
@@ -341,7 +341,7 @@
   color: #fff;
   background: #a33a2b;
   border: 2px solid #a33a2b;
-  border-radius: 999px;
+  border-radius: var(--standard-border-radius);
   cursor: pointer;
 }
 

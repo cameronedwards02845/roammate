@@ -44,45 +44,11 @@
 
 /* ---------- Buttons ---------- */
 
-.button,
-button.button {
-  display: inline-block;
-  padding: 0.45rem 1rem;
-  font: inherit;
-  font-weight: 600;
-  color: #fff;
-  background: var(--brand);
-  border: 2px solid var(--brand);
-  border-radius: 999px;
-  text-decoration: none;
-  cursor: pointer;
-}
 
-.button:hover {
-  color: #fff;
-  background: var(--brand-hover);
-  border-color: var(--brand-hover);
-}
 
-.button.secondary {
-  color: var(--brand);
-  background: transparent;
-}
 
-.button.secondary:hover {
-  color: #fff;
-  background: var(--brand);
-}
 
-.button.danger {
-  background: #a33a2b;
-  border-color: #a33a2b;
-}
 
-.button.small {
-  padding: 0.2rem 0.65rem;
-  font-size: 0.85rem;
-}
 
 .inline-form {
   display: inline;
@@ -91,29 +57,9 @@ button.button {
 
 /* ---------- Flash messages ---------- */
 
-.flash-list {
-  list-style: none;
-  padding: 0;
-  margin: 0 0 1rem;
-}
 
-.flash-list li {
-  padding: 0.6rem 0.9rem;
-  margin-bottom: 0.4rem;
-  border-radius: 8px;
-  background: #fdf1dc;
-  border: 1px solid var(--accent);
-}
 
-.flash-list li.success {
-  background: #e6f2ec;
-  border-color: #6aa88a;
-}
 
-.flash-list li.error {
-  background: #fbe9e6;
-  border-color: #d08a7e;
-}
 
 .form-error {
   margin: 0;
@@ -521,26 +467,7 @@ button.button {
   grid-column: 1 / -1;
 }
 
-.field label,
-.field legend {
-  display: block;
-  margin-bottom: 0.25rem;
-  font-weight: 600;
-}
 
-.field input[type="text"],
-.field input[type="number"],
-.field input[type="datetime-local"],
-.field input[type="date"],
-.field select,
-.field textarea {
-  width: 100%;
-  padding: 0.45rem 0.6rem;
-  font: inherit;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: #fff;
-}
 
 .field textarea {
   min-height: 6rem;

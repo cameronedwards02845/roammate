@@ -52,6 +52,7 @@ from .activity_rules import CANCELLED, ActivityStatusMachine
 _FORM_DATETIME = "%Y-%m-%dT%H:%M"
 
 MAX_TITLE_LENGTH = 200
+MAX_LOCATION_LENGTH = 300
 MAX_EVENT_LENGTH = timedelta(days=14)
 
 # EXT-CAL-002: how far back the feed reaches, so last weekend's trip is still
@@ -110,7 +111,7 @@ def _commitments(user, now):
 CalendarItem = namedtuple("CalendarItem", "kind title start end event")
 Day = namedtuple("Day", "date in_month today past items")
 MonthView = namedtuple("MonthView", "label weeks previous next")
-NewEvent = namedtuple("NewEvent", "title start_at end_at notes")
+NewEvent = namedtuple("NewEvent", "title start_at end_at notes location")
 
 
 def _parse(value):
@@ -177,10 +178,11 @@ class CalendarService:
         )
 
     @staticmethod
-    def _validate(title, start_raw, end_raw, notes, now):
+    def _validate(title, start_raw, end_raw, notes, location, now):
         errors = []
         title = (title or "").strip()
         notes = (notes or "").strip() or None
+        location = (location or "").strip() or None
         start, end = _parse(start_raw), _parse(end_raw)
 
         if not title:
@@ -189,6 +191,8 @@ class CalendarService:
             errors.append(f"Event titles are limited to {MAX_TITLE_LENGTH} characters.")
         if notes and len(notes) > model.MAX_DESCRIPTION_LENGTH:
             errors.append(f"Notes are limited to {model.MAX_DESCRIPTION_LENGTH} characters.")
+        if location and len(location) > MAX_LOCATION_LENGTH:
+            errors.append(f"Locations are limited to {MAX_LOCATION_LENGTH} characters.")
         if start is None or end is None:
             errors.append("Give the event a start and an end time.")
         elif end <= start:
@@ -197,10 +201,11 @@ class CalendarService:
             errors.append("Events can be at most 14 days long.")
         elif end < now:
             errors.append("That event would already be over.")
-        return errors, NewEvent(title, start, end, notes)
+        return errors, NewEvent(title, start, end, notes, location)
 
     @staticmethod
-    def add_event(activity_id, actor, title, start_at, end_at, notes=None, now=None):
+    def add_event(activity_id, actor, title, start_at, end_at, notes=None, location=None,
+                  now=None):
         """EXT-CAL-001 add a planning event, Admin and Editors only."""
         activity = ActivityService.get_visible(activity_id, actor, lock=True)
         if activity is None:
@@ -211,13 +216,14 @@ class CalendarService:
             errors = ["This activity is over, so its calendar can no longer change."]
         if not errors:
             errors, values = CalendarService._validate(
-                title, start_at, end_at, notes, now or _now())
+                title, start_at, end_at, notes, location, now or _now())
         if errors:
             return ActivityService._fail(errors)
 
         event = model.CalendarEvent(
             activity_id=activity.id, created_by=actor.id, title=values.title,
-            notes=values.notes, start_at=values.start_at, end_at=values.end_at)
+            notes=values.notes, location=values.location,
+            start_at=values.start_at, end_at=values.end_at)
         db.session.add(event)
         errors = ActivityService._commit()
         return (errors, None) if errors else ([], event)
@@ -260,7 +266,7 @@ def _feed_events(activity, include_planning):
             uid=f"event-{event.id}@roammate",
             start=aware(event.start_at), end=aware(event.end_at),
             summary=f"{event.title} · {activity.title}",
-            location=activity.meeting_point,
+            location=event.location,
             description=f"{event.notes or activity.description}\n\n{link}", url=link)
             for event in activity.calendar_events]
     return events
@@ -327,18 +333,28 @@ class CalendarFeed:
 
     @staticmethod
     def for_user(user, now=None):
-        """Every activity the user is in, with its planning events, as text."""
+        """Every activity the user is in, with its planning events, as text.
+
+        FEED_HISTORY applies to each event on its own: a planning event added
+        after its activity is long over (a reunion, a photo swap) is still in
+        the feed while the activity itself has dropped out.
+        """
         now = now or _now()
+        cutoff = now - FEED_HISTORY
+        recent_event = db.exists().where(model.CalendarEvent.activity_id == model.Activity.id,
+                                         model.CalendarEvent.end_at >= cutoff)
         activities = db.session.execute(
             db.select(model.Activity)
             .join(model.ActivityMembership)
             .where(model.ActivityMembership.user_id == user.id,
                    model.Activity.status != CANCELLED,
-                   model.Activity.end_at >= now - FEED_HISTORY)
+                   db.or_(model.Activity.end_at >= cutoff, recent_event))
             .order_by(model.Activity.start_at)
         ).scalars().all()
+        oldest = cutoff.replace(tzinfo=zone())
         events = [event for activity in activities
-                  for event in _feed_events(activity, include_planning=True)]
+                  for event in _feed_events(activity, include_planning=True)
+                  if event.end >= oldest]
         return ics.render("RoamMate", events, datetime.now(timezone.utc))
 
     @staticmethod

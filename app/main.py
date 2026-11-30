@@ -59,7 +59,9 @@ from .invitations import InvitationService, token_for
 from .messaging import MessageService
 from .pagination import CursorPaginator, InvalidCursor
 from .notifications import INVITED, NotificationService, describe, record_mentions
+from .saved import SavedActivityService
 from .scheduling import CalendarFeed, CalendarService, ConflictChecker
+from .scheduling import _now as local_now
 from . import ratelimit
 
 bp = Blueprint("main", __name__)
@@ -68,7 +70,7 @@ ALLOWED_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 
 # FR-PE-009: the options the activity form offers, the same ones the profile
 # form offers, so an activity's allowed genders can match a profile.
-GENDER_OPTIONS = ("Woman", "Man", "Non-binary", "Prefer not to say")
+GENDER_OPTIONS = ("Woman", "Man", "Non-binary", "Other", "Prefer not to say")
 
 # The form posts model column names, so a request maps onto ActivityService
 # without renaming. Destinations and allowed genders are lists.
@@ -171,9 +173,11 @@ def _conflicts_for(activities):
     return ConflictChecker.for_user(flask_login.current_user, activities)
 
 
-# FR-AD-006: activities per page of the home feed and of browse.
-FEED_PAGE_SIZE = 12
+# FR-AD-006: activities per page of browse.
 BROWSE_PAGE_SIZE = 24
+# The home page's "New at ..." row: one more than the widest grid fits in a
+# row (5), so the row is always full; CSS hides what wraps (activity.css).
+LATEST_ON_HOME = 6
 
 
 def _paged(query, size):
@@ -298,8 +302,8 @@ def media(key):
 # --- FR-AD-001 home feed -----------------------------------------------------
 
 # FR-AD-001 latest OPEN activities, viewer's university only; FR-AD-004 card
-# contents (template); FR-AD-006 infinite scroll: ?cursor= is the next page,
-# and with partial=1 just its cards, as JSON.
+# contents (template). One row of them: browse has the rest, with infinite
+# scroll (FR-AD-006).
 @bp.route("/")
 @flask_login.login_required
 def index():
@@ -311,11 +315,15 @@ def index():
     if pending_invite:
         return redirect(url_for("main.invite", token=pending_invite))
 
-    latest_activities, next_url = _paged(_university_scoped(
-        db.select(model.Activity).where(model.Activity.status == model.STATUS_OPEN)
-    ), FEED_PAGE_SIZE)
-    if request.args.get("partial") == "1":
-        return _card_page(latest_activities, next_url, _conflicts_for(latest_activities))
+    # One row of the newest, not yet over (as in browse, participation.
+    # joinable_by); "See everything you can join" leads to the rest.
+    latest_activities = db.session.execute(
+        _university_scoped(db.select(model.Activity))
+        .where(model.Activity.status == model.STATUS_OPEN,
+               model.Activity.end_at > local_now())
+        .order_by(model.Activity.created_at.desc(), model.Activity.id.desc())
+        .limit(LATEST_ON_HOME)
+    ).scalars().all()
 
     # The viewer's own activities that are still going ahead, soonest first.
     my_activities = db.session.execute(
@@ -327,12 +335,15 @@ def index():
     ).scalars().all()
 
     for_you = FeedService.for_user(user, limit=4)
+    saved_activities = SavedActivityService.for_user(user)      # FR-AD-005
 
     conflicts = _conflicts_for(
-        [*latest_activities, *my_activities, *(item.activity for item in for_you)])
+        [*latest_activities, *my_activities, *saved_activities,
+         *(item.activity for item in for_you)])
 
     return render_template("main/index.html", latest_activities=latest_activities,
-                           next_url=next_url, my_activities=my_activities,
+                           my_activities=my_activities,
+                           saved_activities=saved_activities,
                            for_you=for_you, conflicts=conflicts)
 
 
@@ -401,6 +412,16 @@ def profile(user_id):
     follower_count = accepted(model.Follow.followee_id, user.id)
     following_count = accepted(model.Follow.follower_id, user.id)
 
+    preference = db.session.execute(
+        db.select(model.UserPreference).where(model.UserPreference.user_id == user.id)
+    ).scalar_one_or_none()
+
+    external_links = db.session.execute(
+        db.select(model.ExternalLink)
+        .where(model.ExternalLink.user_id == user.id)
+        .order_by(model.ExternalLink.id.asc())
+    ).scalars().all()
+
     return render_template(
         "main/profile.html",
         user=user,
@@ -410,6 +431,8 @@ def profile(user_id):
         follow_requests=follow_requests,
         follower_count=follower_count,
         following_count=following_count,
+        preference=preference,
+        external_links=external_links,
     )
 
 
@@ -645,6 +668,7 @@ def activity(activity_id, forum_topic=None):
         successors=successors,
         join_requests=join_requests,
         my_request=my_request,
+        is_saved=SavedActivityService.is_saved(activity.id, user),
         waitlist=waitlist,
         waitlist_position=waitlist_position,
         forum_topics=forum_topics,
@@ -1044,6 +1068,34 @@ def leave_activity(activity_id):
         return _back(activity_id, errors,
                      "You left the activity. Nobody else was in it, so it was cancelled.")
     return _back(activity_id, errors, "You left the activity.")
+
+
+# --- FR-AD-005 saving for later ----------------------------------------------
+
+# FR-AD-005 save or unsave an activity; FR-PROF-009 another university's
+# activity is a 404, from SavedActivityService.
+@bp.route("/activity/<activity_id>/save", methods=["POST"])
+@flask_login.login_required
+def save_activity(activity_id):
+    errors, _ = SavedActivityService.save(activity_id, flask_login.current_user)
+    return _back(activity_id, errors, "Saved for later.")
+
+
+@bp.route("/activity/<activity_id>/save", methods=["DELETE"])
+@flask_login.login_required
+def delete_saved_activity(activity_id):
+    errors, _ = SavedActivityService.unsave(activity_id, flask_login.current_user)
+    if errors:
+        abort(404 if NOT_FOUND in errors else 409)
+    return "", 204
+
+
+# The form version of the DELETE above, since HTML forms cannot send DELETE.
+@bp.route("/activity/<activity_id>/unsave", methods=["POST"])
+@flask_login.login_required
+def unsave_activity(activity_id):
+    errors, _ = SavedActivityService.unsave(activity_id, flask_login.current_user)
+    return _back(activity_id, errors, "Removed from your saved activities.")
 
 
 # --- FR-MESS messaging -------------------------------------------------------

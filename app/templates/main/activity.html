@@ -4,6 +4,7 @@
    (NFR-SECU-004). Actions that remove access ask for confirmation first
    (NFR-REL-002). #}
 {% extends 'base.html' %}
+{% from 'main/_clash_flag.html' import clash_flag %}
 
 {% block head %}
 <title>{{ activity.title }} - RoamMate</title>
@@ -40,7 +41,7 @@
           <dt>When</dt>
           <dd>{{ activity.start_at.strftime('%a %b %d %Y, %I:%M %p') }} &ndash;
             {{ activity.end_at.strftime('%a %b %d, %I:%M %p') }}{{ lock('dates') }}
-            {% if activity.id in conflicts %}<span class="conflict-flag">Clashes with {{ conflicts[activity.id] }}</span>{% endif %}</dd>
+            {% if activity.id in conflicts %}{{ clash_flag(conflicts[activity.id]) }}{% endif %}</dd>
           <dt>Meet at</dt><dd>{{ activity.meeting_point }}{{ lock('meeting_point') }}</dd>
           {% if activity.destinations %}
           <dt>Going to</dt>
@@ -277,6 +278,18 @@
 
         {% else %}
         <p class="muted">This activity is not taking new members.</p>
+        {% endif %}
+
+        {# FR-AD-005: not offered to members, who have it under "Your
+        activities" already. #}
+        {% if not role and is_saved %}
+        <form method="post" action="{{ url_for('main.unsave_activity', activity_id=activity.id) }}">
+          <button type="submit" class="button secondary">Unsave</button>
+        </form>
+        {% elif not role and not terminal %}
+        <form method="post" action="{{ url_for('main.save_activity', activity_id=activity.id) }}">
+          <button type="submit" class="button secondary">Save for later</button>
+        </form>
         {% endif %}
       </section>
 

@@ -201,6 +201,7 @@ covers them with 49 tests and no app context.
 | FR-PROF-009 | Cross-university isolation | `main._university_scoped`, plus RLS policies in migration `4de96d5e2e95` |
 | NFR-REL-004 | Outbox events | `events.EventBus` |
 | NFR-REL-005 | Atomic multi-record changes | `ActivityService.get_visible(lock=True)`, one commit per method |
+| FR-AD-005 | Save activities for later | `SavedActivityService` in `app/saved.py`; listed on `main.index` |
 
 ## Tests
 
@@ -258,6 +259,7 @@ What the files cover:
 | `test_ics.py` | iCalendar output: escaping, line folding, UTC times |
 | `test_calendar.py` | EXT-CAL-001…003: planning events, the feed and its revocation, downloads, clashes |
 | `test_invitations.py` | email invites and shareable links: who can use them, how often, and what joining does |
+| `test_saved_activities.py` | FR-AD-005: saving and unsaving, what the list shows, university scoping |
 
 Two limits worth knowing before relying on the number:
 

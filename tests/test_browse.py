@@ -59,6 +59,11 @@ def make_activity(peer):
     return _make
 
 
+def _ago(days=0, hours=0):
+    """A wall-clock time that long before now, as activities store times."""
+    return datetime.datetime.now() - timedelta(days=days, hours=hours)
+
+
 def browsed(client, **params):
     page = client.get("/browse_activities", query_string=params)
     assert page.status_code == 200
@@ -98,6 +103,10 @@ def test_browse_matches_the_eligibility_checker(me, make_activity, viewer):
     make_activity(title="full", max_attendees=1)
     member_of = make_activity(title="already in")
     MembershipManager.add(member_of, me.id, ATTENDEE)
+    ended = make_activity(title="ended")
+    ended.start_at, ended.end_at = _ago(days=2), _ago(days=2, hours=-2)
+    underway = make_activity(title="under way")
+    underway.start_at, underway.end_at = _ago(hours=1), _ago(hours=-1)
     db.session.commit()
 
     for column, value in VIEWERS[viewer].items():
@@ -145,7 +154,7 @@ def test_the_school_year_filter(client, me, make_activity):
     def titles(**params):
         page = browsed(client, **params)
         return {t for t in ("Everyone", "Juniors", "Juniors up", "Up to juniors",
-                            "Sophomore to senior") if f"<h4>{t}</h4>" in page}
+                            "Sophomore to senior") if f">{t}</a></h4>" in page}
 
     assert titles() == {"Everyone", "Juniors", "Juniors up", "Up to juniors",
                         "Sophomore to senior"}
@@ -161,3 +170,39 @@ def test_the_school_year_filter(client, me, make_activity):
 def test_the_year_selects_keep_their_value(client, me):
     page = browsed(client, min_year="Junior")
     assert '<option value="Junior" selected>' in page
+
+
+# --- ended activities ---------------------------------------------------------------
+
+def test_an_ended_activity_is_not_listed_but_one_under_way_is(client, me, make_activity):
+    ended = make_activity(title="Last weekend hike")
+    ended.start_at, ended.end_at = _ago(days=7), _ago(days=7, hours=-3)
+    underway = make_activity(title="Pickup game right now")
+    underway.start_at, underway.end_at = _ago(hours=1), _ago(hours=-2)
+    make_activity(title="Next week trip")
+    db.session.commit()
+
+    for page in (browsed(client), client.get("/").get_data(as_text=True)):
+        assert "Last weekend hike" not in page
+        assert "Pickup game right now" in page and "Next week trip" in page
+
+
+def test_an_ended_activity_cannot_be_joined(client, me, make_activity):
+    ended = make_activity(title="Over")
+    ended.start_at, ended.end_at = _ago(days=1), _ago(days=1, hours=-2)
+    db.session.commit()
+
+    client.post(f"/activity/{ended.id}/join")
+
+    assert db.session.get(model.ActivityMembership, (ended.id, me.id)) is None
+    assert "This activity has already ended." in client.get(
+        f"/activity/{ended.id}").get_data(as_text=True)
+
+
+def test_the_ended_rule_itself():
+    from app.activity_rules import OPEN, EligibilityChecker
+    now = datetime.datetime(2030, 1, 1, 12, 0)
+    assert "This activity has already ended." in EligibilityChecker.check(
+        OPEN, ends_at=now, now=now)
+    assert EligibilityChecker.check(OPEN, ends_at=now + timedelta(minutes=1), now=now) == []
+    assert EligibilityChecker.check(OPEN) == []            # no times given: no opinion

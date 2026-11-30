@@ -524,7 +524,90 @@ fieldset.field {
 .card-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  /* Every row as tall as the tallest, so every card in a grid is the same
+     size; the clamps below keep that height from being set by one long
+     description. */
+  grid-auto-rows: 1fr;
   gap: 1rem;
+}
+
+.card h4 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+
+/* Who, from where, to where, how many: one line each. */
+.card .body > p.muted {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.card .description {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+}
+
+/* The feed's "why you're seeing this", under each card: always two lines
+   tall, so the cards above stay the same size. */
+.feed-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.feed-item > .card {
+  flex: 1;
+}
+
+.feed-reasons {
+  margin: 0;
+  min-height: calc(2 * 1.4em);
+  font-size: 0.85rem;
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+
+/* A grid that shows only its first row: the home page's "New at ...".
+   Cards are at least 240px with 1rem gaps (.card-grid), so n columns fit
+   from n * 240px + (n - 1) * 16px; at each width, show that many cards.
+   The server sends one more than the widest row holds. */
+.card-grid.one-row {
+  container-type: inline-size;
+}
+
+.card-grid.one-row > :nth-child(n + 2) {
+  display: none;
+}
+
+@container (min-width: 496px) {
+  .card-grid.one-row > :nth-child(-n + 2) { display: flex; }
+}
+
+@container (min-width: 752px) {
+  .card-grid.one-row > :nth-child(-n + 3) { display: flex; }
+}
+
+@container (min-width: 1008px) {
+  .card-grid.one-row > :nth-child(-n + 4) { display: flex; }
+}
+
+@container (min-width: 1264px) {
+  .card-grid.one-row > :nth-child(-n + 5) { display: flex; }
+}
+
+@container (min-width: 1520px) {
+  .card-grid.one-row > :nth-child(-n + 6) { display: flex; }
 }
 
 /* FR-AD-006: the end of a paged grid (main/_load_more.html). */
@@ -539,9 +622,15 @@ fieldset.field {
   background: #fff;
   border: 1px solid var(--line);
   border-radius: 12px;
-  overflow: hidden;
   color: inherit;
   text-decoration: none;
+}
+
+/* Not overflow: hidden, which would clip the clash popover; the image
+   rounds its own top corners instead. */
+.card > img,
+.card > .image-placeholder {
+  border-radius: 11px 11px 0 0;
 }
 
 .card:hover {
@@ -808,6 +897,8 @@ button.calendar-item.event:hover { background: #f8e2b8; }
 }
 
 .conflict-flag {
+  position: relative;
+  z-index: 2;              /* above the card's stretched link */
   display: inline-block;
   padding: 0.1rem 0.55rem;
   font-size: 0.78rem;
@@ -816,6 +907,53 @@ button.calendar-item.event:hover { background: #f8e2b8; }
   background: #fbe9e6;
   border: 1px solid #d08a7e;
   border-radius: 999px;
+  text-decoration: none;
+}
+
+.conflict-flag:hover,
+.conflict-flag:focus-visible {
+  color: #6e2419;
+  border-color: #8a2f23;
+}
+
+/* What the flag clashes with, on hover or keyboard focus. */
+.conflict-detail {
+  display: none;
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 3;
+  width: max-content;
+  max-width: min(18rem, 80vw);
+  padding: 0.6rem 0.75rem;
+  font-size: 0.85rem;
+  font-weight: 400;
+  line-height: 1.4;
+  color: var(--ink);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(15, 61, 62, 0.18);
+  white-space: normal;
+}
+
+.conflict-detail > * {
+  display: block;
+}
+
+.conflict-detail strong {
+  color: #8a2f23;
+}
+
+.conflict-detail-link {
+  margin-top: 0.35rem;
+  color: var(--brand);
+  font-weight: 600;
+}
+
+.conflict-flag:hover .conflict-detail,
+.conflict-flag:focus-visible .conflict-detail {
+  display: block;
 }
 
 .calendar-notice {

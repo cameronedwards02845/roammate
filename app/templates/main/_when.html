@@ -1,0 +1,8 @@
+{# A start and end as the calendar shows them: one date when they share it. #}
+{% macro when(start, end) -%}
+  {%- if start.date() == end.date() -%}
+    {{ start.strftime('%a %b %d') }} · {{ start.strftime('%I:%M %p').lstrip('0') }} – {{ end.strftime('%I:%M %p').lstrip('0') }}
+  {%- else -%}
+    {{ start.strftime('%a %b %d, %I:%M %p') }} – {{ end.strftime('%a %b %d, %I:%M %p') }}
+  {%- endif -%}
+{%- endmacro %}

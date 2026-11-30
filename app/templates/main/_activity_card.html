@@ -1,8 +1,12 @@
 {# FR-AD-004 card contents: image, title, start time, creator, description,
    meeting point and destinations. Expects `activity`, and optionally
-   `conflicts`, {activity id: the viewer's plan it clashes with}
-   (EXT-CAL-003). #}
-<a class="card" href="{{ url_for('main.activity', activity_id=activity.id) }}">
+   `conflicts`, {activity id: scheduling.Clash} (EXT-CAL-003).
+
+   The title's link is stretched over the whole card (.card-link::after), so
+   the card is one click target while the clash flag can still be a link of
+   its own: a link inside a link is not allowed. #}
+{% from 'main/_clash_flag.html' import clash_flag %}
+<article class="card">
   {# FR-ACE-001: no image means the standard placeholder. A block rather than
      model.DEFAULT_ACTIVITY_IMAGE, which is not in the repo yet. #}
   {% if activity.image_key %}
@@ -11,18 +15,18 @@
   <div class="image-placeholder" aria-hidden="true">{{ activity.activity_type.name if activity.activity_type else activity.title[:1] }}</div>
   {% endif %}
   <div class="body">
-    <h4>{{ activity.title }}</h4>
+    <h4><a class="card-link" href="{{ url_for('main.activity', activity_id=activity.id) }}">{{ activity.title }}</a></h4>
     <p><span class="badge {{ activity.status }}">{{ activity.status | replace('_', ' ') | title }}</span>
       {% if activity.activity_type %}<span class="muted">{{ activity.activity_type.name }}</span>{% endif %}</p>
     <p>{{ activity.start_at.strftime('%a %b %d, %I:%M %p') }}</p>
     {% if conflicts is defined and activity.id in conflicts %}
-    <p><span class="conflict-flag" title="Clashes with {{ conflicts[activity.id] }}">Clashes with {{ conflicts[activity.id] | truncate(40) }}</span></p>
+    <p>{{ clash_flag(conflicts[activity.id], short=True) }}</p>
     {% endif %}
     <p class="muted">By {{ activity.creator_name }} &middot; from {{ activity.meeting_point }}</p>
     {% if activity.destinations %}
     <p class="muted">To {{ activity.destinations | map(attribute='text') | join(', ') }}</p>
     {% endif %}
-    <p>{{ activity.description | truncate(110) }}</p>
+    <p class="description">{{ activity.description | truncate(110) }}</p>
     <p class="muted">{{ activity.attendee_count }} / {{ activity.max_attendees }} going</p>
   </div>
-</a>
+</article>

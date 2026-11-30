@@ -1,0 +1,4 @@
+/* Simple.css (simplecss.org) in a cascade layer. Any unlayered rule of ours
+   then beats it whatever its specificity, so a button we colour keeps that
+   colour on hover instead of taking Simple.css's accent. */
+@import url("https://cdn.jsdelivr.net/npm/simpledotcss@2.3.7/simple.min.css") layer(simple);

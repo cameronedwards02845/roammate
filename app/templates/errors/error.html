@@ -23,7 +23,7 @@
   {# <link rel="icon" type="image/png" href="{{ url_for('static', filename='resources/logo.png') }}"> #}
   {# Static files only, like the rest of this page: a stylesheet that fails
      to load leaves it unstyled, never broken. #}
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/simpledotcss@2.3.7/simple.min.css" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/simple-layer.css') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='roammate.css') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='css/theme.css') }}" />
 </head>

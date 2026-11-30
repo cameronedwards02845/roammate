@@ -13,7 +13,7 @@
   {# Simple.css (simplecss.org): classless, so plain elements -- header,
      footer, buttons, inputs -- are styled by it. css/theme.css sets its
      colour variables to the brand and loads last. #}
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/simpledotcss@2.3.7/simple.min.css" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/simple-layer.css') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='roammate.css') }}" />
   <link rel="resources" href="{{ url_for('static', filename='resources') }}" />
   {% block head %}{% endblock %}

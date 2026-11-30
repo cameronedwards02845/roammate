@@ -43,7 +43,6 @@ from flask import (
 )
 import flask_login
 
-from sqlalchemy import or_
 from werkzeug.utils import secure_filename
 
 from . import activity_types
@@ -53,11 +52,12 @@ from .activities import (
     DEFAULT_FORUM_TOPIC, FIELD_GROUPS, NOT_FOUND, ActivityService, MembershipManager,
 )
 from .activity_rules import SCHOOL_YEARS, ActivityStatusMachine, RolePolicy
-from .participation import JOINED, ParticipationService
+from .participation import JOINED, ParticipationService, joinable_by
 from .feed import FeedService
 from .images import ImageService, image_url
 from .invitations import InvitationService, token_for
 from .messaging import MessageService
+from .pagination import CursorPaginator, InvalidCursor
 from .notifications import NotificationService, describe, record_mentions
 from .scheduling import CalendarFeed, CalendarService, ConflictChecker
 from . import ratelimit
@@ -171,6 +171,35 @@ def _conflicts_for(activities):
     return ConflictChecker.for_user(flask_login.current_user, activities)
 
 
+# FR-AD-006: activities per page of the home feed and of browse.
+FEED_PAGE_SIZE = 12
+BROWSE_PAGE_SIZE = 24
+
+
+def _paged(query, size):
+    """FR-AD-006: the page of `query` after ?cursor=, and the URL of the next
+    one (None on the last page). The URL keeps the request's other filters."""
+    try:
+        activities, next_cursor = CursorPaginator.page(
+            query, model.Activity, request.args.get("cursor"), size)
+    except InvalidCursor:
+        abort(400)
+    next_url = None
+    if next_cursor:
+        args = request.args.to_dict()
+        args.pop("partial", None)
+        args["cursor"] = next_cursor
+        next_url = url_for(request.endpoint, **args)
+    return activities, next_url
+
+
+def _card_page(activities, next_url, conflicts):
+    """FR-AD-006: a page of cards for js/infinite_scroll.js to append."""
+    return jsonify(html=render_template("main/_card_page.html", activities=activities,
+                                        conflicts=conflicts),
+                   next=next_url)
+
+
 def _activity_fields(form, files):
     """The fields a create or edit form posted, as model column names.
 
@@ -269,9 +298,8 @@ def media(key):
 # --- FR-AD-001 home feed -----------------------------------------------------
 
 # FR-AD-001 latest OPEN activities, viewer's university only; FR-AD-004 card
-# contents (template); FR-AD-006 scroll.
-# GAP (FR-AD-006): limit(4) with no cursor. Infinite scroll needs keyset
-#   pagination on (created_at, id) per the design's CursorPaginator.
+# contents (template); FR-AD-006 infinite scroll: ?cursor= is the next page,
+# and with partial=1 just its cards, as JSON.
 @bp.route("/")
 @flask_login.login_required
 def index():
@@ -283,10 +311,11 @@ def index():
     if pending_invite:
         return redirect(url_for("main.invite", token=pending_invite))
 
-    query = _university_scoped(
+    latest_activities, next_url = _paged(_university_scoped(
         db.select(model.Activity).where(model.Activity.status == model.STATUS_OPEN)
-    ).order_by(model.Activity.created_at.desc()).limit(4)
-    latest_activities = db.session.execute(query).scalars().all()
+    ), FEED_PAGE_SIZE)
+    if request.args.get("partial") == "1":
+        return _card_page(latest_activities, next_url, _conflicts_for(latest_activities))
 
     # The viewer's own activities that are still going ahead, soonest first.
     my_activities = db.session.execute(
@@ -303,8 +332,8 @@ def index():
         [*latest_activities, *my_activities, *(item.activity for item in for_you)])
 
     return render_template("main/index.html", latest_activities=latest_activities,
-                           my_activities=my_activities, for_you=for_you,
-                           conflicts=conflicts)
+                           next_url=next_url, my_activities=my_activities,
+                           for_you=for_you, conflicts=conflicts)
 
 
 # --- FR-PROF-001 profile -----------------------------------------------------
@@ -339,11 +368,25 @@ def profile(user_id):
     upcoming_activities = [m.activity for m in memberships
                            if m.activity.end_at.replace(tzinfo=None) >= now]
 
+    follow_requests = []
     if viewer.id == user.id:
         follow_button = None  # viewing their own profile, no follow button
+        # FR-PROF-005: the owner reviews follows still waiting on them.
+        follow_requests = db.session.execute(
+            db.select(model.User)
+            .join(model.Follow, model.Follow.follower_id == model.User.id)
+            .where(model.Follow.followee_id == user.id,
+                   model.Follow.status == model.FOLLOW_PENDING)
+            .order_by(model.Follow.created_at)
+        ).scalars().all()
     else:
         follow = db.session.get(model.Follow, (viewer.id, user.id))
-        follow_button = "unfollow" if follow else "follow"
+        if follow is None:
+            follow_button = "follow"
+        elif follow.status == model.FOLLOW_PENDING:
+            follow_button = "requested"
+        else:
+            follow_button = "unfollow"
 
     # FR-PROF-005: counted here rather than with len(user.followers) so that a
     # PENDING follow on a private account is not counted as a follower, and so
@@ -364,6 +407,7 @@ def profile(user_id):
         past_activities=past_activities,
         upcoming_activities=upcoming_activities,
         follow_button=follow_button,
+        follow_requests=follow_requests,
         follower_count=follower_count,
         following_count=following_count,
     )
@@ -1129,9 +1173,7 @@ POLL_OVERLAP = timedelta(seconds=5)
 # --- FR-PROF-005 follows -----------------------------------------------------
 
 # FR-PROF-005 follow a user. A follow on a private account is created as
-# PENDING until the owner accepts.
-# GAP (FR-PROF-005): nothing accepts a PENDING follow yet, so a follow on a
-#   private account stays PENDING for good.
+# PENDING until the owner accepts it (follow_request_accept below).
 @bp.route("/follow/<user_id>", methods=["POST"])
 @flask_login.login_required
 def follow(user_id):
@@ -1213,7 +1255,39 @@ def user_following(user_id):
     return _follow_list(user_id, model.Follow.follower_id, model.Follow.followee_id)
 
 
-# FR-PROF-005 unfollow a user.
+# FR-PROF-005: the owner of a private account accepts or declines a PENDING
+# follow. Accepting makes it ACCEPTED; declining deletes the row, so the
+# requester can ask again later. Only the followee can do either, and only to
+# a follow that is still pending: anything else is a 404.
+def _pending_follow_or_404(follower_id):
+    follow_row = db.session.get(model.Follow, (follower_id, flask_login.current_user.id))
+    if follow_row is None or follow_row.status != model.FOLLOW_PENDING:
+        abort(404)
+    return follow_row
+
+
+@bp.route("/follow-requests/<follower_id>/accept", methods=["POST"])
+@flask_login.login_required
+def follow_request_accept(follower_id):
+    follow_row = _pending_follow_or_404(follower_id)
+    follow_row.status = model.FOLLOW_ACCEPTED
+    db.session.commit()
+    flash(f"{follow_row.follower.name} now follows you.")
+    return redirect(url_for("main.profile", user_id=flask_login.current_user.id))
+
+
+@bp.route("/follow-requests/<follower_id>/decline", methods=["POST"])
+@flask_login.login_required
+def follow_request_decline(follower_id):
+    follow_row = _pending_follow_or_404(follower_id)
+    db.session.delete(follow_row)
+    db.session.commit()
+    flash("Follow request declined.")
+    return redirect(url_for("main.profile", user_id=flask_login.current_user.id))
+
+
+# FR-PROF-005 unfollow a user, or cancel a follow request still PENDING:
+# either way the row goes.
 @bp.route("/unfollow/<user_id>", methods=["POST"])
 @flask_login.login_required
 def unfollow(user_id):
@@ -1230,11 +1304,9 @@ def unfollow(user_id):
 
 # FR-AD-002 browse with filters; FR-AD-003 age eligibility computed from the
 # viewer's birthday.
-# GAP (FR-AD-002): the school-year range filter the requirement lists is not
-#   implemented, though the schema has the columns. Filters on origin and
-#   destination are not in the requirement.
-# GAP (FR-AD-006): no cursor, so this is one page rather than infinite scroll.
-#   The design uses keyset pagination on (created_at, id).
+# Filters on meeting point and destination are beyond FR-AD-002; they are
+#   kept, and belong in the SRS.
+# FR-AD-006 infinite scroll, as on the home feed (index).
 @bp.route("/browse_activities")
 @flask_login.login_required
 def browse_activities():
@@ -1244,11 +1316,9 @@ def browse_activities():
     activities_query = _university_scoped(db.select(model.Activity))
 
     # FR-AD-002: "Only joinable activities should be shown" -- not full, not
-    # closed, and age-eligible for this viewer.
-    activities_query = activities_query.where(
-        model.Activity.status.in_([model.STATUS_OPEN, model.STATUS_APPROVAL_REQUIRED]),
-        model.Activity.attendee_count < model.Activity.max_attendees,
-    )
+    # closed, and nothing EligibilityChecker would refuse this viewer (age,
+    # school year, gender preference, already a member).
+    activities_query = activities_query.where(*joinable_by(user))
 
     type_id = request.args.get("type_id", type=int)
     if type_id:
@@ -1258,14 +1328,16 @@ def browse_activities():
     if max_budget:
         activities_query = activities_query.where(model.Activity.budget <= max_budget)
 
-    # FR-AD-003: the filter is on the VIEWER's age, derived from their
-    # birthday. An activity qualifies when the viewer falls inside its own
-    # min_age..max_age bounds.
-    if user.age is not None:
+    # FR-AD-002 school-year range: activities limited to years inside it. An
+    # unset bound on the activity is the first or last year, so an activity
+    # open to everyone matches only the full range.
+    min_year, max_year = request.args.get("min_year"), request.args.get("max_year")
+    if min_year in SCHOOL_YEARS and SCHOOL_YEARS.index(min_year) > 0:
         activities_query = activities_query.where(
-            or_(model.Activity.min_age.is_(None), model.Activity.min_age <= user.age),
-            or_(model.Activity.max_age.is_(None), model.Activity.max_age >= user.age),
-        )
+            model.Activity.min_year.in_(SCHOOL_YEARS[SCHOOL_YEARS.index(min_year):]))
+    if max_year in SCHOOL_YEARS and SCHOOL_YEARS.index(max_year) < len(SCHOOL_YEARS) - 1:
+        activities_query = activities_query.where(
+            model.Activity.max_year.in_(SCHOOL_YEARS[:SCHOOL_YEARS.index(max_year) + 1]))
 
     start_date = request.args.get("start_date")
     if start_date:
@@ -1287,19 +1359,22 @@ def browse_activities():
             model.Activity.destinations.any(
                 model.ActivityDestination.text.ilike(f"%{destination}%")))
 
-    activities = db.session.execute(
-        activities_query.order_by(model.Activity.created_at.desc())
-    ).scalars().all()
+    activities, next_url = _paged(activities_query, BROWSE_PAGE_SIZE)
 
     # EXT-CAL-003: flag clashes with the viewer's other plans, and drop them
-    # if asked.
+    # if asked. Dropped after paging, so a page can come back short (even
+    # empty) with more after it; the cursor is the last row read, not shown.
     conflicts = _conflicts_for(activities)
     hide_conflicts = request.args.get("hide_conflicts") == "1"
     if hide_conflicts:
         activities = [a for a in activities if a.id not in conflicts]
 
+    if request.args.get("partial") == "1":
+        return _card_page(activities, next_url, conflicts)
     return render_template("main/browse_activities.html", activities=activities,
+                           next_url=next_url,
                            activity_types=activity_types.all_types(), filters=request.args,
+                           school_years=SCHOOL_YEARS,
                            conflicts=conflicts, hide_conflicts=hide_conflicts)
 
 # --- Notifications -----------------------------------------------------------

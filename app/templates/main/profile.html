@@ -61,18 +61,44 @@
         </div>
 
         {# FR-PROF-005: follow / unfollow, only when viewing someone else.
-           follow_button is "follow", "unfollow", or None on your own profile.
+           follow_button is "follow", "unfollow", "requested" (a PENDING
+           follow on a private account), or None on your own profile.
            There is no single toggle route: main.follow and main.unfollow are
-           separate endpoints, so the form posts to whichever applies. #}
+           separate endpoints, so the form posts to whichever applies.
+           Cancelling a request is an unfollow: both delete the row. #}
         {% if follow_button %}
         <div class="profile-actions">
-            <form action="{{ url_for('main.' ~ follow_button, user_id=user.id) }}" method="POST">
+            <form action="{{ url_for('main.follow' if follow_button == 'follow' else 'main.unfollow', user_id=user.id) }}" method="POST">
                 <button type="submit"
-                    class="follow-btn {% if follow_button == 'unfollow' %}following{% endif %}">
-                    {% if follow_button == 'unfollow' %}Unfollow{% else %}Follow{% endif %}
+                    class="follow-btn {% if follow_button != 'follow' %}following{% endif %}">
+                    {% if follow_button == 'unfollow' %}Unfollow{% elif follow_button == 'requested' %}Cancel request{% else %}Follow{% endif %}
                 </button>
             </form>
+            {% if follow_button == 'requested' %}
+            <p class="muted">Requested. {{ user.first_name }} approves followers.</p>
+            {% endif %}
         </div>
+        {% endif %}
+
+        {# FR-PROF-005: follows waiting on the owner's approval, owner only. #}
+        {% if follow_requests %}
+        <section class="follow-requests" aria-labelledby="follow-requests-title">
+            <h3 id="follow-requests-title">Follow requests</h3>
+            <ul>
+                {% for requester in follow_requests %}
+                <li>
+                    <a href="{{ url_for('main.profile', user_id=requester.id) }}">{{ requester.name }}</a>
+                    <span class="muted">{{ requester.school_year }}</span>
+                    <form action="{{ url_for('main.follow_request_accept', follower_id=requester.id) }}" method="POST">
+                        <button type="submit" class="follow-btn">Accept</button>
+                    </form>
+                    <form action="{{ url_for('main.follow_request_decline', follower_id=requester.id) }}" method="POST">
+                        <button type="submit" class="follow-btn following">Decline</button>
+                    </form>
+                </li>
+                {% endfor %}
+            </ul>
+        </section>
         {% endif %}
 
         {# FR-PROF-008: External social and messaging contacts #}

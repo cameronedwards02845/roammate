@@ -1,6 +1,7 @@
-{# FR-AD-001 home feed, FR-AD-004 card contents. FR-AD-006 infinite scroll
-   is not implemented yet: main.index sends the four newest OPEN activities.
-   Expects: latest_activities, my_activities. #}
+{# FR-AD-001 home feed, FR-AD-004 card contents. FR-AD-006 infinite scroll:
+   main.index sends the first page of OPEN activities and next_url, and
+   js/infinite_scroll.js loads the rest.
+   Expects: latest_activities, next_url, my_activities, for_you, conflicts. #}
 {% extends 'base.html' %}
 
 {% block head %}
@@ -49,15 +50,20 @@
   <section class="panel">
     <h3>New at {{ current_user.university_name }}</h3>
     {% if latest_activities %}
-    <div class="card-grid">
+    <p><a href="{{ url_for('main.browse_activities') }}">See everything you can join →</a></p>
+    <div class="card-grid" data-infinite>
       {% for activity in latest_activities %}
       {% include 'main/_activity_card.html' %}
       {% endfor %}
     </div>
-    <p><a href="{{ url_for('main.browse_activities') }}">See everything you can join →</a></p>
+    {% include 'main/_load_more.html' %}
     {% else %}
     <p class="muted">No open activities yet. Be the first to <a href="{{ url_for('main.form') }}">create one</a>.</p>
     {% endif %}
   </section>
 </div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/infinite_scroll.js') }}"></script>
 {% endblock %}

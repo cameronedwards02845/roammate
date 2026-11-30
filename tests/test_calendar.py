@@ -457,7 +457,7 @@ def test_planning_events_count_as_plans(client, me, peer, make_activity):
     add_event(client, mine, title="Gear check", start=meetup, hours=2)
     other = make_activity(admin=peer, title="Evening", start=meetup + timedelta(hours=1))
 
-    assert ConflictChecker.for_user(me, [other]) == {other.id: "Gear check (My trip)"}
+    assert ConflictChecker.for_user(me, [other]) == {other.id: "“Gear check” (planning event in My trip)"}
 
 
 def test_an_activity_never_clashes_with_itself_or_its_own_events(client, me, make_activity):

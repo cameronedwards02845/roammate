@@ -88,7 +88,11 @@ def preference(user):
 def _commitments(user, now):
     """[(start, end, activity_id, title)] for everything the user has signed up
     to that has not ended: the activities they are in, and those activities'
-    planning events. Cancelled activities do not count."""
+    planning events. Cancelled activities do not count.
+
+    `title` is what a clash flag names, so a planning event says which
+    activity it belongs to: an event called "test" in an activity called
+    "test" otherwise reads as nonsense."""
     activities = db.session.execute(
         db.select(model.Activity)
         .join(model.ActivityMembership)
@@ -101,7 +105,7 @@ def _commitments(user, now):
         for item in CalendarService.items(activity):
             if item.end > now:
                 title = (activity.title if item.kind == "main"
-                         else f"{item.title} ({activity.title})")
+                         else f"“{item.title}” (planning event in {activity.title})")
                 blocks.append((item.start, item.end, activity.id, title))
     return blocks
 

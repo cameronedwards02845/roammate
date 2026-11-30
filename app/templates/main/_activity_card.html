@@ -16,7 +16,7 @@
       {% if activity.activity_type %}<span class="muted">{{ activity.activity_type.name }}</span>{% endif %}</p>
     <p>{{ activity.start_at.strftime('%a %b %d, %I:%M %p') }}</p>
     {% if conflicts is defined and activity.id in conflicts %}
-    <p><span class="conflict-flag" title="Clashes with {{ conflicts[activity.id] }}">Clashes with {{ conflicts[activity.id] | truncate(40) }}</span></p>
+    <p><span class="conflict-flag" title="Clashes with {{ conflicts[activity.id] }}">Clashes with {{ conflicts[activity.id] | truncate(60) }}</span></p>
     {% endif %}
     <p class="muted">By {{ activity.creator_name }} &middot; from {{ activity.meeting_point }}</p>
     {% if activity.destinations %}

@@ -1,7 +1,7 @@
 {# FR-AD-001 home feed, FR-AD-004 card contents. FR-AD-006 infinite scroll:
    main.index sends the first page of OPEN activities and next_url, and
    js/infinite_scroll.js loads the rest.
-   Expects: latest_activities, next_url, my_activities, for_you, conflicts. #}
+   Expects: latest_activities, next_url, my_activities, for_you, conflicts, saved_activities. #}
 {% extends 'base.html' %}
 
 {% block head %}
@@ -33,6 +33,18 @@
     <p class="muted">You haven't joined anything yet.</p>
     {% endif %}
   </section>
+
+  {# FR-AD-005: private to the viewer, like the rest of this page. #}
+  {% if saved_activities %}
+  <section class="panel">
+    <h3>Saved for later</h3>
+    <div class="card-grid">
+      {% for activity in saved_activities %}
+      {% include 'main/_activity_card.html' %}
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
 
   {% if for_you %}
   <section class="panel">

@@ -282,6 +282,11 @@ class DataExportService:
                     for follow in user.followers
                 ],
             },
+            "saved_activities": [
+                {"activity_id": saved.activity_id, "title": saved.activity.title,
+                 "since": saved.created_at.isoformat()}
+                for saved in user.saved_activities
+            ],
             "memberships": [
                 {"activity": membership.activity.title, "role": membership.role,
                  "joined_at": membership.joined_at.isoformat()}

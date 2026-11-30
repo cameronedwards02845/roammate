@@ -1,12 +1,16 @@
 """Invitations: InvitationService (FR-PE-011).
 
-An Admin or Editor (RolePolicy "invite") can invite people two ways:
+An Admin or Editor (RolePolicy "invite") can invite people three ways:
 
-  EMAIL  to one address. Single-use, and only the account with that email
-         address can accept it.
-  LINK   a shareable link for a group chat. Reusable until it expires, is
-         turned off or reaches its optional use cap; at most one live link
-         per activity, and replacing it kills the old one.
+  EMAIL    to one address. Single-use, and only the account with that email
+           address can accept it.
+  ACCOUNT  to one account, found by name (search_people). Single-use, in-app
+           only: the invitee hears through a notification, no email.
+  LINK     a shareable link for a group chat. Reusable until it expires, is
+           turned off or reaches its optional use cap; at most one live link
+           per activity, and replacing it kills the old one.
+
+The invitee of a personal invite (EMAIL or ACCOUNT) can also decline it.
 
 Accepting an invite skips the approval step of an APPROVAL_REQUIRED activity
 -- the organizer chose this person -- but nothing else: the age, gender,
@@ -47,6 +51,11 @@ from .participation import JOINED, WAITLISTED, _eligibility, _waitlist_entry
 EMAIL_INVITE_LIFETIME = timedelta(days=14)
 LINK_LIFETIME = timedelta(days=7)
 MAX_EMAILS_PER_SEND = 10
+SEARCH_LIMIT = 10
+MIN_SEARCH_LENGTH = 2
+
+# search_people: what each person found means for this activity.
+AVAILABLE, MEMBER, INVITED, INELIGIBLE = "available", "member", "invited", "ineligible"
 
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -84,9 +93,11 @@ def live_problem(invitation, now=None):
     now = now or model.utcnow()
     if invitation.revoked_at is not None:
         return INVALID
+    if invitation.declined_at is not None:
+        return "This invite was declined."
     if _aware(invitation.expires_at) <= now:
         return "This invite has expired. Ask the organizer for a new one."
-    if invitation.kind == model.INVITE_EMAIL and invitation.used_at is not None:
+    if invitation.kind in model.PERSONAL_INVITE_KINDS and invitation.used_at is not None:
         return "This invite has already been used."
     if invitation.max_uses is not None and invitation.use_count >= invitation.max_uses:
         return "This invite link has been used as many times as it allows."
@@ -157,6 +168,87 @@ class InvitationService:
         return (errors, None) if errors else ([], invited)
 
     @staticmethod
+    def search_people(activity_id, actor, query):
+        """Accounts at the actor's university whose name matches `query`, for
+        the invite dialog. Returns (errors, [(user, status, reason)]).
+
+        Name, year and photo are all the dialog shows (NFR-SECU-009); search
+        is by name only, so it cannot be used to look up email addresses.
+        Each person's status says whether an invite would make sense, and
+        `reason` why not when they could not join (FR-PE-003 to 009).
+        """
+        activity = ActivityService.get_visible(activity_id, actor)
+        if activity is None:
+            return [NOT_FOUND], None
+        errors = ActivityService._require(activity, actor, "invite")
+        if errors:
+            return errors, None
+        words = (query or "").split()
+        if len(" ".join(words)) < MIN_SEARCH_LENGTH:
+            return [], []
+
+        users = model.User
+        full_name = users.first_name + " " + users.last_name
+        people = db.session.execute(
+            db.select(users)
+            .where(users.university_id == actor.university_id,
+                   users.id != actor.id,
+                   # A finished sign-up only (User.profile_complete).
+                   users.gender.is_not(None), users.school_year.is_not(None),
+                   users.birthday.is_not(None),
+                   *[full_name.icontains(word, autoescape=True) for word in words])
+            .order_by(users.first_name, users.last_name)
+            .limit(SEARCH_LIMIT)
+        ).scalars().all()
+
+        members = {m.user_id for m in activity.memberships}
+        invited = {i.invitee_id for i in activity.invitations
+                   if i.kind == model.INVITE_ACCOUNT and live_problem(i) is None}
+        invited_emails = {i.email for i in activity.invitations
+                          if i.kind == model.INVITE_EMAIL and live_problem(i) is None}
+        found = []
+        for person in people:
+            if person.id in members:
+                found.append((person, MEMBER, None))
+            elif person.id in invited or (person.email or "").lower() in invited_emails:
+                found.append((person, INVITED, None))
+            else:
+                problems = _eligibility(activity, person, capacity=False)
+                found.append((person, INELIGIBLE, problems[0]) if problems
+                             else (person, AVAILABLE, None))
+        return [], found
+
+    @staticmethod
+    def invite_account(activity_id, actor, user_id):
+        """Invite one account, in-app. Returns (errors, the invitation).
+
+        Re-inviting someone replaces their earlier invite. Someone at another
+        university is reported as not found, like a missing account
+        (NFR-SECU-010).
+        """
+        errors, activity = InvitationService._organizer(activity_id, actor)
+        if errors:
+            return ActivityService._fail(errors)
+        person = db.session.get(model.User, user_id or "")
+        if person is None or person.university_id != activity.university_id \
+                or person.id == actor.id:
+            return ActivityService._fail(["We couldn't find that person."])
+        if MembershipManager._get(activity, person.id) is not None:
+            return ActivityService._fail([f"{person.name} is already in this activity."])
+
+        now = model.utcnow()
+        for earlier in activity.invitations:
+            if (earlier.kind == model.INVITE_ACCOUNT and earlier.invitee_id == person.id
+                    and earlier.used_at is None and earlier.revoked_at is None):
+                earlier.revoked_at = now
+        invitation = _new(activity, actor, model.INVITE_ACCOUNT, EMAIL_INVITE_LIFETIME,
+                          invitee_id=person.id)
+        EventBus.publish(events.INVITE_CREATED, invitation_id=invitation.id)
+        ActivityService._audit(actor, "invitations_sent", "activity", activity.id, {"count": 1})
+        errors = ActivityService._commit()
+        return (errors, None) if errors else ([], invitation)
+
+    @staticmethod
     def revoke(activity_id, actor, invitation_id):
         errors, activity = InvitationService._organizer(activity_id, actor)
         invitation = db.session.get(model.Invitation, invitation_id) if not errors else None
@@ -201,9 +293,9 @@ class InvitationService:
 
     @staticmethod
     def pending(activity):
-        """Email invites still waiting for an answer, newest first."""
+        """Personal invites still waiting for an answer, newest first."""
         waiting = [i for i in activity.invitations
-                   if i.kind == model.INVITE_EMAIL and live_problem(i) is None]
+                   if i.kind in model.PERSONAL_INVITE_KINDS and live_problem(i) is None]
         return sorted(waiting, key=lambda i: _aware(i.created_at), reverse=True)
 
     # --- invitees ------------------------------------------------------------
@@ -231,6 +323,8 @@ class InvitationService:
             return Lookup(invitation, (
                 f"This invite was sent to {invitation.email}. Sign in with that "
                 "address to use it, or ask the organizer to invite this one."))
+        if invitation.kind == model.INVITE_ACCOUNT and invitation.invitee_id != user.id:
+            return Lookup(invitation, "This invite was sent to someone else.")
         return Lookup(invitation, None)
 
     @staticmethod
@@ -276,12 +370,26 @@ class InvitationService:
                 request.decided_at = model.utcnow()
                 request.reviewed_by = invitation.invited_by
 
-        if invitation.kind == model.INVITE_EMAIL:
+        if invitation.kind in model.PERSONAL_INVITE_KINDS:
             invitation.used_at = model.utcnow()
         invitation.use_count += 1
 
         errors = ActivityService._commit()
         return (errors, None) if errors else ([], (activity, outcome))
+
+    @staticmethod
+    def decline(token, user):
+        """Say no to a personal invite. Returns (errors, the invitation).
+        A shareable link is for anyone, so there is nothing to decline."""
+        found = InvitationService.lookup(token, user)
+        if found.error:
+            return ActivityService._fail([found.error])
+        invitation = found.invitation
+        if invitation.kind not in model.PERSONAL_INVITE_KINDS:
+            return ActivityService._fail(["A shareable link can't be declined; just ignore it."])
+        invitation.declined_at = model.utcnow()
+        errors = ActivityService._commit()
+        return (errors, None) if errors else ([], invitation)
 
     @staticmethod
     def can_manage(role):

@@ -572,16 +572,23 @@ class WaitlistEntry(db.Model):
 
 INVITE_EMAIL = "EMAIL"
 INVITE_LINK = "LINK"
-INVITE_KINDS = (INVITE_EMAIL, INVITE_LINK)
+INVITE_ACCOUNT = "ACCOUNT"
+INVITE_KINDS = (INVITE_EMAIL, INVITE_LINK, INVITE_ACCOUNT)
+# Addressed to one person, who alone can use or decline them; single-use.
+PERSONAL_INVITE_KINDS = (INVITE_EMAIL, INVITE_ACCOUNT)
 
 
 class Invitation(db.Model):
     """FR-PE-011. Stored only as a hash (NFR-SECU-007).
 
-    Two kinds (app/invitations.py):
-      EMAIL  sent to one address, single-use: used_at is set on acceptance.
-      LINK   a shareable link, reusable until it expires, is revoked or hits
-             max_uses. At most one live link per activity.
+    Three kinds (app/invitations.py):
+      EMAIL    sent to one address, single-use: used_at is set on acceptance.
+      ACCOUNT  sent to one account found by name (invitee_id), in-app only;
+               single-use like EMAIL.
+      LINK     a shareable link, reusable until it expires, is revoked or
+               hits max_uses. At most one live link per activity.
+
+    The two personal kinds can be declined (declined_at) by the invitee.
 
     DEVIATION: the design has every invitation single-use. A link pasted
     into a group chat has to admit several people, so LINK rows count uses
@@ -600,6 +607,7 @@ class Invitation(db.Model):
               sqlite_where=db.text("kind = 'LINK' AND revoked_at IS NULL"),
               postgresql_where=db.text("kind = 'LINK' AND revoked_at IS NULL")),
         Index("ix_invitation_activity", "activity_id"),
+        Index("ix_invitation_invitee", "invitee_id"),
     )
 
     id = _uuid_pk()
@@ -611,16 +619,20 @@ class Invitation(db.Model):
     kind = db.Column(db.String(10), default=INVITE_EMAIL, server_default=INVITE_EMAIL,
                      nullable=False)
     email = db.Column(db.String(255))
+    # ACCOUNT invites: who they are for. The invite goes with the account.
+    invitee_id = db.Column(db.String(36), db.ForeignKey("users.id", ondelete="CASCADE"))
     token_hash = db.Column(db.String(64), unique=True, nullable=False)
     expires_at = db.Column(db.DateTime(timezone=True), nullable=False)
     used_at = db.Column(db.DateTime(timezone=True))
     use_count = db.Column(db.Integer, default=0, server_default="0", nullable=False)
     max_uses = db.Column(db.Integer)
     revoked_at = db.Column(db.DateTime(timezone=True))
+    declined_at = db.Column(db.DateTime(timezone=True))
     created_at = db.Column(db.DateTime(timezone=True), default=utcnow, nullable=False)
 
     activity = db.relationship("Activity", backref="invitations")
     inviter = db.relationship("User", foreign_keys=[invited_by])
+    invitee = db.relationship("User", foreign_keys=[invitee_id])
 
 
 class SavedActivity(db.Model):

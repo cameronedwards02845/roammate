@@ -8,7 +8,8 @@ The design doc's notification event table, which app/events.py publishes:
   WaitlistPromoted     in-app and email to the promoted user (FR-PE-010)
   UserMentioned        in-app to whoever was @mentioned (FR-MESS-008)
   InviteCreated        email to the invited address, and in-app too when
-                       it belongs to an account here (FR-PE-011)
+                       it belongs to an account here; an invite to an
+                       account found by name is in-app only (FR-PE-011)
   ActivityCreated      in-app to the creator's followers (FR-PROF-006: what
                        the people you follow are doing)
 
@@ -201,10 +202,24 @@ def on_invite_created(event):
     from .invitations import live_problem, token_for
 
     invitation = db.session.get(model.Invitation, event.payload["invitation_id"])
-    if invitation is None or invitation.email is None or live_problem(invitation):
+    if invitation is None or live_problem(invitation):
         return
     activity, inviter = invitation.activity, invitation.inviter
     inviter_name = inviter.name if inviter else "Someone"
+
+    def notify(account):
+        db.session.add(model.Notification(
+            user_id=account.id, type=INVITED, created_at=event.created_at,
+            payload=_activity_data(activity, actor_id=invitation.invited_by,
+                                   actor_name=inviter_name, invitation_id=invitation.id)))
+
+    # Invited by account: the notification is the whole message.
+    if invitation.kind == model.INVITE_ACCOUNT:
+        if invitation.invitee is not None:
+            notify(invitation.invitee)
+        return
+    if invitation.email is None:
+        return
     link = _link("main.invite", token=token_for(invitation))
 
     # Someone already here also sees it in the tab. Matched within the
@@ -214,10 +229,7 @@ def on_invite_created(event):
                                     model.User.university_id == activity.university_id)
     ).scalar_one_or_none()
     if account is not None:
-        db.session.add(model.Notification(
-            user_id=account.id, type=INVITED, created_at=event.created_at,
-            payload=_activity_data(activity, actor_id=invitation.invited_by,
-                                   actor_name=inviter_name, invitation_id=invitation.id)))
+        notify(account)
 
     if not _fresh(event) or not link:
         return

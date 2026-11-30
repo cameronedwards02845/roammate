@@ -346,6 +346,13 @@
       <section class="panel stack" id="invite">
         <h3>Invite people</h3>
 
+        {# FR-PE-011 by account: a search dialog (js/invite_people.js), so it
+           shows once the script has started; email still works without it. #}
+        <div class="field" data-invite-people hidden>
+          <label>On RoamMate</label>
+          <button type="button" class="button secondary small" data-open-invite-people>Find people</button>
+        </div>
+
         <form method="post" action="{{ url_for('main.send_invites', activity_id=activity.id) }}" class="stack">
           <div class="field">
             <label for="invite-emails">By email</label>
@@ -358,7 +365,7 @@
         <ul class="request-list">
           {% for invitation in pending_invites %}
           <li>
-            <span class="name">{{ invitation.email }} <span class="muted">&middot; invited {{ invitation.created_at.strftime('%b %d') }}</span></span>
+            <span class="name">{{ invitation.invitee.name if invitation.invitee else invitation.email }} <span class="muted">&middot; invited {{ invitation.created_at.strftime('%b %d') }}</span></span>
             <form class="inline-form" method="post"
               action="{{ url_for('main.revoke_invite', activity_id=activity.id, invitation_id=invitation.id) }}">
               <button type="submit" class="button secondary small">Cancel</button>
@@ -391,6 +398,26 @@
           <p class="muted">Anyone at your university with the link can join for 7 days, skipping approval.</p>
           {% endif %}
         </div>
+
+        <dialog class="calendar-dialog invite-dialog" id="invite-people-dialog"
+          aria-labelledby="invite-people-title"
+          data-search-url="{{ url_for('main.search_people', activity_id=activity.id) }}"
+          data-invite-url="{{ url_for('main.invite_account', activity_id=activity.id) }}">
+          <div class="stack">
+            <h3 id="invite-people-title">Invite people</h3>
+            <div class="field">
+              <label for="invite-people-search">Search by name</label>
+              <input type="search" id="invite-people-search" autocomplete="off"
+                placeholder="Start typing a name…" />
+            </div>
+            <p class="muted" data-invite-people-status role="status" aria-live="polite">
+              People at your university appear here.</p>
+            <ul class="request-list invite-people-results" data-invite-people-results></ul>
+            <div class="dialog-actions">
+              <button type="button" class="button secondary" data-close-dialog>Done</button>
+            </div>
+          </div>
+        </dialog>
       </section>
       {% endif %}
 
@@ -440,6 +467,9 @@
 {% endif %}
 {% if month_view %}
 <script src="{{ url_for('static', filename='js/calendar.js') }}"></script>
+{% endif %}
+{% if can_invite %}
+<script src="{{ url_for('static', filename='js/invite_people.js') }}"></script>
 {% endif %}
 {% if can('view') %}
 {# JSON in a non-executable block, read with JSON.parse: names are user text

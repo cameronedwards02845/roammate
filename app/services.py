@@ -300,7 +300,7 @@ class DataExportService:
                 "events_created": [
                     {"activity": event.activity.title, "title": event.title,
                      "start_at": event.start_at.isoformat(), "end_at": event.end_at.isoformat(),
-                     "notes": event.notes}
+                     "notes": event.notes, "location": event.location}
                     for event in db.session.execute(
                         db.select(model.CalendarEvent)
                         .where(model.CalendarEvent.created_by == user.id)

@@ -344,6 +344,56 @@ def test_export_includes_the_calendar_but_not_the_link(app, client, me, make_act
 
 # --- EXT-CAL-002 the one-off download -----------------------------------------
 
+# --- planning-event locations -------------------------------------------------
+
+def test_a_planning_event_has_its_own_location(client, me, make_activity):
+    activity = make_activity()
+    add_event(client, activity, title="Gear check", location="  Kusch House lounge ")
+
+    event = db.session.execute(db.select(model.CalendarEvent)).scalar_one()
+    assert event.location == "Kusch House lounge"
+    page = client.get(f"/activity/{activity.id}").get_data(as_text=True)
+    assert "Kusch House lounge" in page
+
+
+def test_an_event_without_a_location_does_not_borrow_the_meeting_point(client, me,
+                                                                       make_activity):
+    activity = make_activity(start=datetime.datetime(2030, 3, 14, 18, 0))
+    add_event(client, activity, title="Gear check",
+              start=datetime.datetime(2030, 3, 10, 17, 0))
+
+    assert db.session.execute(db.select(model.CalendarEvent.location)).scalar_one() is None
+    body = panel(client, activity, "2030-03").get_data(as_text=True)
+    assert 'data-where=""' in body
+    ics = client.get(f"/activity/{activity.id}/calendar.ics").get_data(as_text=True)
+    assert ics.count("LOCATION:") == 1                    # the main event's only
+
+
+def test_the_feed_gives_each_event_its_own_location(client, me, make_activity):
+    activity = make_activity()
+    add_event(client, activity, title="Gear check", location="Kusch House lounge")
+
+    ics = client.get(f"/activity/{activity.id}/calendar.ics").get_data(as_text=True)
+
+    assert "LOCATION:Thwing Center" in ics
+    assert "LOCATION:Kusch House lounge" in ics
+
+
+def test_a_location_is_limited_to_300_characters(client, me, make_activity):
+    activity = make_activity()
+    response = add_event(client, activity, location="x" * 301)
+    assert response.status_code == 302
+    assert db.session.execute(db.select(model.CalendarEvent)).first() is None
+
+
+def test_a_refused_event_keeps_its_location_in_the_form(client, me, make_activity):
+    activity = make_activity()
+    response = add_event(client, activity, title="", location="Kusch House lounge")
+    assert "new_location=Kusch" in response.headers["Location"]
+    page = client.get(response.headers["Location"]).get_data(as_text=True)
+    assert 'value="Kusch House lounge"' in page
+
+
 def test_members_download_the_activity_with_its_planning_events(client, me, make_activity):
     activity = make_activity()
     add_event(client, activity, title="Gear check")
@@ -454,6 +504,24 @@ def test_the_panel_can_be_fetched_on_its_own_for_any_month(client, me, make_acti
     assert 'data-month="2030-03"' in body and 'data-month="2030-05"' in body
 
 
+def test_the_feed_keeps_a_future_event_of_a_long_finished_activity(app, me, make_activity):
+    """A planning event added after its activity is over (a reunion) must
+    still reach a subscribed calendar; the old activity itself need not."""
+    activity = make_activity(title="Study Session")
+    long_ago = datetime.datetime.now() - timedelta(days=60)
+    activity.start_at, activity.end_at = long_ago, long_ago + timedelta(hours=2)
+    db.session.add(model.CalendarEvent(
+        activity_id=activity.id, title="Reunion", created_by=me.id,
+        start_at=SOON, end_at=SOON + timedelta(hours=1)))
+    db.session.commit()
+
+    with app.test_request_context():
+        body = CalendarFeed.for_user(me)
+
+    assert "SUMMARY:Reunion · Study Session" in body
+    assert f"UID:activity-{activity.id}@roammate" not in body
+
+
 def test_the_panel_is_for_members_only(client, me, peer, make_activity):
     theirs = make_activity(admin=peer)
     assert panel(client, theirs, "2030-01").status_code == 403
@@ -463,7 +531,7 @@ def test_events_carry_what_the_popup_shows(client, me, make_activity):
     activity = make_activity(start=datetime.datetime(2030, 3, 14, 18, 0))
     db.session.add(model.CalendarEvent(
         activity_id=activity.id, title="Gear check", created_by=me.id,
-        notes='Bring <b>tents</b> & "stoves"',
+        notes='Bring <b>tents</b> & "stoves"', location="Kusch House lounge",
         start_at=datetime.datetime(2030, 3, 10, 17, 0),
         end_at=datetime.datetime(2030, 3, 10, 18, 30)))
     db.session.commit()
@@ -472,7 +540,9 @@ def test_events_carry_what_the_popup_shows(client, me, make_activity):
 
     assert 'data-title="Gear check"' in body
     assert 'data-when="Sun Mar 10 · 5:00 PM – 6:30 PM"' in body
-    assert 'data-where="Thwing Center"' in body
+    # The event's own place; the main event keeps the activity's.
+    assert 'data-where="Kusch House lounge"' in body
+    assert body.count('data-where="Thwing Center"') == 1
     assert f'data-by="Added by {me.name}"' in body
     # Escaped in the attribute; the script then shows it with textContent.
     assert 'data-notes="Bring &lt;b&gt;tents&lt;/b&gt; &amp; &#34;stoves&#34;"' in body

@@ -278,6 +278,18 @@
         {% else %}
         <p class="muted">This activity is not taking new members.</p>
         {% endif %}
+
+        {# FR-AD-005: not offered to members, who have it under "Your
+        activities" already. #}
+        {% if not role and is_saved %}
+        <form method="post" action="{{ url_for('main.unsave_activity', activity_id=activity.id) }}">
+          <button type="submit" class="button secondary">Unsave</button>
+        </form>
+        {% elif not role and not terminal %}
+        <form method="post" action="{{ url_for('main.save_activity', activity_id=activity.id) }}">
+          <button type="submit" class="button secondary">Save for later</button>
+        </form>
+        {% endif %}
       </section>
 
       {# FR-PE-002: pending requests, for the Admin and Editors. #}

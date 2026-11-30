@@ -59,6 +59,7 @@ from .invitations import InvitationService, token_for
 from .messaging import MessageService
 from .pagination import CursorPaginator, InvalidCursor
 from .notifications import NotificationService, describe, record_mentions
+from .saved import SavedActivityService
 from .scheduling import CalendarFeed, CalendarService, ConflictChecker
 from . import ratelimit
 
@@ -327,12 +328,15 @@ def index():
     ).scalars().all()
 
     for_you = FeedService.for_user(user, limit=4)
+    saved_activities = SavedActivityService.for_user(user)      # FR-AD-005
 
     conflicts = _conflicts_for(
-        [*latest_activities, *my_activities, *(item.activity for item in for_you)])
+        [*latest_activities, *my_activities, *saved_activities,
+         *(item.activity for item in for_you)])
 
     return render_template("main/index.html", latest_activities=latest_activities,
                            next_url=next_url, my_activities=my_activities,
+                           saved_activities=saved_activities,
                            for_you=for_you, conflicts=conflicts)
 
 
@@ -657,6 +661,7 @@ def activity(activity_id, forum_topic=None):
         successors=successors,
         join_requests=join_requests,
         my_request=my_request,
+        is_saved=SavedActivityService.is_saved(activity.id, user),
         waitlist=waitlist,
         waitlist_position=waitlist_position,
         forum_topics=forum_topics,
@@ -996,6 +1001,34 @@ def leave_activity(activity_id):
         return _back(activity_id, errors,
                      "You left the activity. Nobody else was in it, so it was cancelled.")
     return _back(activity_id, errors, "You left the activity.")
+
+
+# --- FR-AD-005 saving for later ----------------------------------------------
+
+# FR-AD-005 save or unsave an activity; FR-PROF-009 another university's
+# activity is a 404, from SavedActivityService.
+@bp.route("/activity/<activity_id>/save", methods=["POST"])
+@flask_login.login_required
+def save_activity(activity_id):
+    errors, _ = SavedActivityService.save(activity_id, flask_login.current_user)
+    return _back(activity_id, errors, "Saved for later.")
+
+
+@bp.route("/activity/<activity_id>/save", methods=["DELETE"])
+@flask_login.login_required
+def delete_saved_activity(activity_id):
+    errors, _ = SavedActivityService.unsave(activity_id, flask_login.current_user)
+    if errors:
+        abort(404 if NOT_FOUND in errors else 409)
+    return "", 204
+
+
+# The form version of the DELETE above, since HTML forms cannot send DELETE.
+@bp.route("/activity/<activity_id>/unsave", methods=["POST"])
+@flask_login.login_required
+def unsave_activity(activity_id):
+    errors, _ = SavedActivityService.unsave(activity_id, flask_login.current_user)
+    return _back(activity_id, errors, "Removed from your saved activities.")
 
 
 # --- FR-MESS messaging -------------------------------------------------------

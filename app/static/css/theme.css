@@ -1,0 +1,79 @@
+/* RoamMate on Simple.css: its colour variables set to the brand, the column
+   widened for card grids, and the few app-only pieces Simple.css has no
+   element for (panels, cards, badges). */
+
+:root, ::backdrop {
+  --bg: #fffdf8;
+  --accent-bg: #f4f1e8;
+  --text: #1b2a2a;
+  --text-light: #5b6b6b;
+  --border: #d9d4c4;
+  --accent: #0f3d3e;
+  --accent-hover: #1b5e5f;
+  --accent-text: #fff;
+  --marked: #f2b134;
+  --disabled: #eeece6;
+  --standard-border-radius: 6px;
+  --sans-font: "Avenir Next", Avenir, "Segoe UI", Roboto, sans-serif;
+}
+
+/* The app has no dark design yet: Simple.css switches on its own. */
+@media (prefers-color-scheme: dark) {
+  :root, ::backdrop {
+    color-scheme: light;
+    --bg: #fffdf8; --accent-bg: #f4f1e8; --text: #1b2a2a; --text-light: #5b6b6b;
+    --border: #d9d4c4; --accent: #0f3d3e; --accent-hover: #1b5e5f; --accent-text: #fff;
+    --marked: #f2b134; --disabled: #eeece6;
+  }
+}
+
+/* An app, not an article: a wider column. */
+body { grid-template-columns: 1fr min(72rem, 94%) 1fr; font-size: 1.05rem; }
+
+body > header { padding: 0; text-align: left; border-bottom: 3px solid var(--marked); }
+.header-container { max-width: 72rem; }
+.header-container h1 { margin: 0; font-size: 1.6rem; font-family: Georgia, "Iowan Old Style", serif; }
+.header-container h1 a { color: var(--accent); text-decoration: none; }
+.header-container .logout-form button { margin: 0; padding: .35rem .8rem; font-size: .9rem; }
+body > footer { margin-top: 2rem; }
+
+h1, h2, h3 { font-family: Georgia, "Iowan Old Style", serif; color: var(--accent); }
+.page { padding: 1.5rem 0 3rem; max-width: none; }
+
+/* Buttons: Simple.css styles button and .button; these are the variants. */
+.button.secondary { background: transparent; color: var(--accent); }
+.button.secondary:hover { color: var(--accent-text); }
+.button.danger { background: #a33a2b; border-color: #a33a2b; }
+.button.small { padding: .2rem .6rem; font-size: .85rem; }
+a.button { display: inline-block; }
+
+/* Simple.css rules off every section and drops the first and last one's
+   borders; the page wrapper and panels are sections too. */
+body > section.content { border: 0; margin: 0; padding: 0; }
+
+.panel, section.panel:first-child, section.panel:last-child, section + section.panel {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--standard-border-radius);
+  padding: 1.25rem 1.5rem;
+  margin: 0 0 1.25rem;
+}
+
+.panel h3 { margin-top: 0; font-size: 1.25rem; }
+
+.card { border-color: var(--border); border-radius: var(--standard-border-radius); background: var(--bg); }
+.card:hover { border-color: var(--accent); }
+.card img { border-radius: 0; margin: 0; }
+.card h4 { font-family: Georgia, "Iowan Old Style", serif; font-size: 1.1rem; }
+
+/* Forms: Simple.css gives inputs their own margins; the grid spaces them. */
+.form-grid input:not([type=checkbox]), .form-grid select, .form-grid textarea,
+.filter-bar input:not([type=checkbox]), .filter-bar select { width: 100%; margin: 0; }
+.filter-bar .check-label { display: inline-flex; align-items: center; gap: .4rem; }
+.filter-bar button, .filter-bar .button { margin: 0; }
+.checks label { display: inline-flex; align-items: center; gap: .3rem; }
+
+.notice.success { border-color: #6aa88a; }
+.notice.error { border-color: #d08a7e; }
+
+.facts { margin-top: 1rem; }

@@ -98,7 +98,7 @@
     color: #fff;
     background: var(--brand, #0f3d3e);
     border: 2px solid var(--brand, #0f3d3e);
-    border-radius: 999px;
+    border-radius: var(--standard-border-radius);
     cursor: pointer;
     transition: background 0.2s, color 0.2s;
   }
@@ -298,7 +298,7 @@
     text-decoration: none;
     color: var(--brand, #0f3d3e);
     border: 2px solid var(--brand, #0f3d3e);
-    border-radius: 999px;
+    border-radius: var(--standard-border-radius);
   }
   
   .profile-container > p:last-child a:hover {
@@ -431,7 +431,7 @@
     text-decoration: none;
     color: var(--brand, #0f3d3e);
     border: 2px solid var(--brand, #0f3d3e);
-    border-radius: 999px;
+    border-radius: var(--standard-border-radius);
   }
 
   .edit-profile a:hover {

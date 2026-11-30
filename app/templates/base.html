@@ -10,9 +10,14 @@
      repo, so this requested a missing file on every page load. #}
   {# <link rel="icon" type="image/png" href="{{ url_for('static', filename='resources/logo.png') }}"> #}
   <title>RoamMate</title>
+  {# Simple.css (simplecss.org): classless, so plain elements -- header,
+     footer, buttons, inputs -- are styled by it. css/theme.css sets its
+     colour variables to the brand and loads last. #}
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/simpledotcss@2.3.7/simple.min.css" />
   <link rel="stylesheet" href="{{ url_for('static', filename='roammate.css') }}" />
   <link rel="resources" href="{{ url_for('static', filename='resources') }}" />
   {% block head %}{% endblock %}
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/theme.css') }}" />
 </head>
 
 <body>

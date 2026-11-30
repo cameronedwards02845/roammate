@@ -1,9 +1,5 @@
 {% with messages = get_flashed_messages(with_categories=true) %}
-{% if messages %}
-<ul class="flash-list" role="status">
-  {% for category, message in messages %}
-  <li class="{{ category }}">{{ message }}</li>
-  {% endfor %}
-</ul>
-{% endif %}
+{% for category, message in messages %}
+<p class="notice {{ category }}" role="status">{{ message }}</p>
+{% endfor %}
 {% endwith %}

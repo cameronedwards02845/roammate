@@ -20,15 +20,19 @@ NFR-SECU-008:
     browser's Content-Type, and only PNG, JPEG, GIF and WEBP are accepted.
     SVG is not, because it can carry script.
   - Served with that type and X-Content-Type-Options: nosniff.
-  GAP (NFR-SECU-008): EXIF, including GPS, is still not stripped; that needs
-    a re-encode (Pillow).
+  - Decoded and re-encoded as WEBP, so what is stored is only pixels: EXIF
+    (including GPS, NFR-REL-001), comments and anything appended to the file
+    are dropped. The EXIF orientation is applied first, so a phone photo
+    still stands the right way up without it.
 """
 
+import io
 import os
 import uuid
 from functools import lru_cache
 
 from flask import current_app, url_for
+from PIL import Image, ImageOps
 
 from . import db
 from . import model
@@ -46,6 +50,10 @@ _SIGNATURES = (
 )
 
 NOT_AN_IMAGE = "Images must be a PNG, JPG, GIF or WEBP file."
+
+# Far larger than any photo needs; refuses a small file that decodes to an
+# enormous image (a decompression bomb) before it is decoded.
+MAX_PIXELS = 40_000_000
 
 
 def sniff(data):
@@ -70,6 +78,32 @@ def image_url(key):
     return url_for("main.media", key=key)
 
 
+def reencode(data):
+    """The image in data re-encoded as WEBP with no metadata, or None when
+    it cannot be decoded. Animated GIF and WEBP keep their frames."""
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            if image.width * image.height > MAX_PIXELS:
+                return None
+            animated = getattr(image, "n_frames", 1) > 1
+            out = io.BytesIO()
+            if animated:
+                # Frames are copied as decoded; save() writes no EXIF or XMP
+                # unless it is passed, so none is carried over.
+                image.save(out, "WEBP", save_all=True, quality=85,
+                           duration=image.info.get("duration", 100),
+                           loop=image.info.get("loop", 0))
+            else:
+                image = ImageOps.exif_transpose(image)
+                if image.mode not in ("RGB", "RGBA"):
+                    image = image.convert("RGBA" if image.has_transparency_data else "RGB")
+                image.save(out, "WEBP", quality=85)
+            return out.getvalue()
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        # Pillow's errors for truncated, corrupt or unsupported files.
+        return None
+
+
 class ImageService:
 
     @staticmethod
@@ -85,14 +119,17 @@ class ImageService:
             return None, ["That file is empty."]
         if len(data) > MAX_BYTES:
             return None, ["Images must be smaller than 5 MB."]
-        kind = sniff(data)
-        if kind is None:
+        # The signature check refuses obvious non-images (SVG, HTML, scripts)
+        # without handing them to a decoder at all.
+        if sniff(data) is None:
+            return None, [NOT_AN_IMAGE]
+        data = reencode(data)
+        if data is None:
             return None, [NOT_AN_IMAGE]
 
-        extension, content_type = kind
-        key = f"{uuid.uuid4().hex}{extension}"
+        key = f"{uuid.uuid4().hex}.webp"
         db.session.add(model.StoredImage(
-            key=key, content_type=content_type, data=data, size=len(data),
+            key=key, content_type="image/webp", data=data, size=len(data),
             uploaded_by=uploader.id if uploader is not None else None))
         return key, []
 

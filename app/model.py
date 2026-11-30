@@ -314,6 +314,8 @@ class Activity(db.Model):
         Index("ix_activity_university_status_start", "university_id", "status", "start_at"),
         Index("ix_activity_university_type_start", "university_id", "type_id", "start_at"),
         Index("ix_activity_creator_created", "creator_id", "created_at"),
+        # FR-AD-006: CursorPaginator's order, within one university.
+        Index("ix_activity_university_created", "university_id", "created_at", "id"),
     )
 
     id = _uuid_pk()

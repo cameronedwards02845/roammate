@@ -57,6 +57,7 @@ from .feed import FeedService
 from .images import ImageService, image_url
 from .invitations import InvitationService, token_for
 from .messaging import MessageService
+from .pagination import CursorPaginator, InvalidCursor
 from .notifications import NotificationService, describe, record_mentions
 from .scheduling import CalendarFeed, CalendarService, ConflictChecker
 from . import ratelimit
@@ -170,6 +171,35 @@ def _conflicts_for(activities):
     return ConflictChecker.for_user(flask_login.current_user, activities)
 
 
+# FR-AD-006: activities per page of the home feed and of browse.
+FEED_PAGE_SIZE = 12
+BROWSE_PAGE_SIZE = 24
+
+
+def _paged(query, size):
+    """FR-AD-006: the page of `query` after ?cursor=, and the URL of the next
+    one (None on the last page). The URL keeps the request's other filters."""
+    try:
+        activities, next_cursor = CursorPaginator.page(
+            query, model.Activity, request.args.get("cursor"), size)
+    except InvalidCursor:
+        abort(400)
+    next_url = None
+    if next_cursor:
+        args = request.args.to_dict()
+        args.pop("partial", None)
+        args["cursor"] = next_cursor
+        next_url = url_for(request.endpoint, **args)
+    return activities, next_url
+
+
+def _card_page(activities, next_url, conflicts):
+    """FR-AD-006: a page of cards for js/infinite_scroll.js to append."""
+    return jsonify(html=render_template("main/_card_page.html", activities=activities,
+                                        conflicts=conflicts),
+                   next=next_url)
+
+
 def _activity_fields(form, files):
     """The fields a create or edit form posted, as model column names.
 
@@ -268,9 +298,8 @@ def media(key):
 # --- FR-AD-001 home feed -----------------------------------------------------
 
 # FR-AD-001 latest OPEN activities, viewer's university only; FR-AD-004 card
-# contents (template); FR-AD-006 scroll.
-# GAP (FR-AD-006): limit(4) with no cursor. Infinite scroll needs keyset
-#   pagination on (created_at, id) per the design's CursorPaginator.
+# contents (template); FR-AD-006 infinite scroll: ?cursor= is the next page,
+# and with partial=1 just its cards, as JSON.
 @bp.route("/")
 @flask_login.login_required
 def index():
@@ -282,10 +311,11 @@ def index():
     if pending_invite:
         return redirect(url_for("main.invite", token=pending_invite))
 
-    query = _university_scoped(
+    latest_activities, next_url = _paged(_university_scoped(
         db.select(model.Activity).where(model.Activity.status == model.STATUS_OPEN)
-    ).order_by(model.Activity.created_at.desc()).limit(4)
-    latest_activities = db.session.execute(query).scalars().all()
+    ), FEED_PAGE_SIZE)
+    if request.args.get("partial") == "1":
+        return _card_page(latest_activities, next_url, _conflicts_for(latest_activities))
 
     # The viewer's own activities that are still going ahead, soonest first.
     my_activities = db.session.execute(
@@ -302,8 +332,8 @@ def index():
         [*latest_activities, *my_activities, *(item.activity for item in for_you)])
 
     return render_template("main/index.html", latest_activities=latest_activities,
-                           my_activities=my_activities, for_you=for_you,
-                           conflicts=conflicts)
+                           next_url=next_url, my_activities=my_activities,
+                           for_you=for_you, conflicts=conflicts)
 
 
 # --- FR-PROF-001 profile -----------------------------------------------------
@@ -1231,8 +1261,7 @@ def unfollow(user_id):
 # viewer's birthday.
 # Filters on meeting point and destination are beyond FR-AD-002; they are
 #   kept, and belong in the SRS.
-# GAP (FR-AD-006): no cursor, so this is one page rather than infinite scroll.
-#   The design uses keyset pagination on (created_at, id).
+# FR-AD-006 infinite scroll, as on the home feed (index).
 @bp.route("/browse_activities")
 @flask_login.login_required
 def browse_activities():
@@ -1285,18 +1314,20 @@ def browse_activities():
             model.Activity.destinations.any(
                 model.ActivityDestination.text.ilike(f"%{destination}%")))
 
-    activities = db.session.execute(
-        activities_query.order_by(model.Activity.created_at.desc())
-    ).scalars().all()
+    activities, next_url = _paged(activities_query, BROWSE_PAGE_SIZE)
 
     # EXT-CAL-003: flag clashes with the viewer's other plans, and drop them
-    # if asked.
+    # if asked. Dropped after paging, so a page can come back short (even
+    # empty) with more after it; the cursor is the last row read, not shown.
     conflicts = _conflicts_for(activities)
     hide_conflicts = request.args.get("hide_conflicts") == "1"
     if hide_conflicts:
         activities = [a for a in activities if a.id not in conflicts]
 
+    if request.args.get("partial") == "1":
+        return _card_page(activities, next_url, conflicts)
     return render_template("main/browse_activities.html", activities=activities,
+                           next_url=next_url,
                            activity_types=activity_types.all_types(), filters=request.args,
                            school_years=SCHOOL_YEARS,
                            conflicts=conflicts, hide_conflicts=hide_conflicts)

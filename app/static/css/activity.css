@@ -600,6 +600,12 @@ fieldset.field {
   gap: 1rem;
 }
 
+/* FR-AD-006: the end of a paged grid (main/_load_more.html). */
+.load-more {
+  margin-top: 1rem;
+  text-align: center;
+}
+
 .card {
   display: flex;
   flex-direction: column;

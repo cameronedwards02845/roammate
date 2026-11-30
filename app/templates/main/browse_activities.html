@@ -3,8 +3,9 @@
    main.browse_activities, not chosen here.
    EXT-CAL-003: cards flag clashes with the viewer's other plans, and
    hide_conflicts drops them.
-   Expects: activities, activity_types, filters (the request's query string),
-   school_years, conflicts, hide_conflicts. #}
+   FR-AD-006: the first page; js/infinite_scroll.js loads the rest.
+   Expects: activities, next_url, activity_types, filters (the request's
+   query string), school_years, conflicts, hide_conflicts. #}
 {% extends 'base.html' %}
 
 {% block head %}
@@ -74,14 +75,19 @@
     <a class="button secondary" href="{{ url_for('main.browse_activities') }}">Clear</a>
   </form>
 
-  {% if activities %}
-  <div class="card-grid">
+  {% if activities or next_url %}
+  <div class="card-grid" data-infinite>
     {% for activity in activities %}
     {% include 'main/_activity_card.html' %}
     {% endfor %}
   </div>
+  {% include 'main/_load_more.html' %}
   {% else %}
   <p class="muted">No joinable activities match. Try clearing a filter, or create one.</p>
   {% endif %}
 </div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/infinite_scroll.js') }}"></script>
 {% endblock %}

@@ -154,7 +154,7 @@ def test_the_school_year_filter(client, me, make_activity):
     def titles(**params):
         page = browsed(client, **params)
         return {t for t in ("Everyone", "Juniors", "Juniors up", "Up to juniors",
-                            "Sophomore to senior") if f"<h4>{t}</h4>" in page}
+                            "Sophomore to senior") if f">{t}</a></h4>" in page}
 
     assert titles() == {"Everyone", "Juniors", "Juniors up", "Up to juniors",
                         "Sophomore to senior"}

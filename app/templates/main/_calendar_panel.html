@@ -8,13 +8,7 @@
    the popup in activity.html shows with textContent -- never as markup. #}
 {% set can_plan = can('schedule_event') and not terminal %}
 
-{% macro when(start, end) -%}
-  {%- if start.date() == end.date() -%}
-    {{ start.strftime('%a %b %d') }} · {{ start.strftime('%I:%M %p').lstrip('0') }} – {{ end.strftime('%I:%M %p').lstrip('0') }}
-  {%- else -%}
-    {{ start.strftime('%a %b %d, %I:%M %p') }} – {{ end.strftime('%a %b %d, %I:%M %p') }}
-  {%- endif -%}
-{%- endmacro %}
+{% from 'main/_when.html' import when %}
 
 {# The second week's Sunday always falls inside the month shown. #}
 <div class="calendar-head" data-current-month="{{ month_view.weeks[1][0].date.strftime('%Y-%m') }}">

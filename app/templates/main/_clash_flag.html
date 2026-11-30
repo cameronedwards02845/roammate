@@ -1,0 +1,21 @@
+{# EXT-CAL-003: the "Clashes with" flag. A link to what it clashes with (the
+   calendar, for a planning event), with a popover on hover or keyboard
+   focus that says what, where and when. Phones have no hover: a tap follows
+   the link. `clash` is a scheduling.Clash. #}
+{% from 'main/_when.html' import when %}
+{% macro clash_flag(clash, short=False) -%}
+<a class="conflict-flag"
+  href="{{ url_for('main.activity', activity_id=clash.activity_id, _anchor='calendar' if clash.kind == 'event' else None) }}">
+  Clashes with {{ clash.label | truncate(60) if short else clash.label }}
+  <span class="conflict-detail" role="tooltip">
+    <strong>Overlaps something you're in</strong>
+    {% if clash.kind == 'event' %}
+    <span>A planning event in <em>{{ clash.activity_title }}</em></span>
+    {% else %}
+    <span>The activity <em>{{ clash.activity_title }}</em></span>
+    {% endif %}
+    <span>{{ when(clash.start, clash.end) }}</span>
+    <span class="conflict-detail-link">Open {{ clash.activity_title }} →</span>
+  </span>
+</a>
+{%- endmacro %}

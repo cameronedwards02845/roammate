@@ -70,7 +70,10 @@ body > section.content { border: 0; margin: 0; padding: 0; }
 
 .card { border-color: var(--border); border-radius: var(--standard-border-radius); background: var(--bg); }
 .card:hover { border-color: var(--accent); }
-.card img { border-radius: 0; margin: 0; }
+.card img { margin: 0; }
+.card > img, .card > .image-placeholder {
+  border-radius: calc(var(--standard-border-radius) - 1px) calc(var(--standard-border-radius) - 1px) 0 0;
+}
 .card h4 { font-family: Georgia, "Iowan Old Style", serif; font-size: 1.1rem; }
 
 /* Forms: Simple.css gives inputs their own margins; the grid spaces them. */

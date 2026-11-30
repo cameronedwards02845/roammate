@@ -35,6 +35,7 @@ from . import events
 from . import model
 from .activities import NOT_FOUND, ActivityService, MembershipManager
 from .events import EventBus
+from .scheduling import _naive, _now
 from .activity_rules import (
     ADMIN, APPROVAL_REQUIRED, CANCELLED, SCHOOL_YEARS,
     ActivityStatusMachine, EligibilityChecker, years_between,
@@ -80,6 +81,8 @@ def _eligibility(activity, user, capacity=True):
                          if activity.allowed_genders else None),
         viewer_university=user.university_id,
         activity_university=activity.university_id,
+        ends_at=_naive(activity.end_at),
+        now=_now(),
     )
 
 
@@ -99,6 +102,8 @@ def joinable_by(user):
     conditions = [
         # FR-PROF-009
         a.university_id == user.university_id,
+        # Not over yet (EligibilityChecker's "already ended").
+        a.end_at > _now(),
         # FR-PE-008
         a.status.in_([model.STATUS_OPEN, model.STATUS_APPROVAL_REQUIRED]),
         # FR-PE-004

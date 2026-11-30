@@ -14,7 +14,7 @@ import pytest
 
 from app import db, model
 from app.activities import ActivityService
-from app.main import BROWSE_PAGE_SIZE, FEED_PAGE_SIZE
+from app.main import BROWSE_PAGE_SIZE, LATEST_ON_HOME
 from app.pagination import CursorPaginator, InvalidCursor
 
 from .conftest import complete_profile_form
@@ -92,8 +92,7 @@ def scroll(client, url, before_each_page=None):
     return seen
 
 
-@pytest.mark.parametrize("url, size", [("/browse_activities", BROWSE_PAGE_SIZE),
-                                       ("/", FEED_PAGE_SIZE)])
+@pytest.mark.parametrize("url, size", [("/browse_activities", BROWSE_PAGE_SIZE)])
 def test_scrolling_shows_everything_once_newest_first(client, me, make, url, size):
     make(size * 2 + 3)
     first = client.get(url).get_data(as_text=True)
@@ -101,7 +100,7 @@ def test_scrolling_shows_everything_once_newest_first(client, me, make, url, siz
     assert scroll(client, url) == [f"Trip {i:03}" for i in reversed(range(size * 2 + 3))]
 
 
-@pytest.mark.parametrize("url", ["/browse_activities", "/"])
+@pytest.mark.parametrize("url", ["/browse_activities"])
 def test_activities_created_mid_scroll_cause_no_duplicates_or_gaps(client, me, make, url):
     make(60)
     created = iter(range(100, 200))
@@ -172,3 +171,14 @@ def test_hidden_clashes_can_leave_a_page_short_but_scrolling_continues(client, m
     seen = scroll(client, "/browse_activities?hide_conflicts=1")
 
     assert len(seen) == BROWSE_PAGE_SIZE and not set(seen) & first_page
+
+
+def test_the_home_page_shows_one_row_of_the_newest_and_links_to_browse(client, me, make):
+    make(LATEST_ON_HOME + 5)
+    html = client.get("/").get_data(as_text=True)
+
+    shown = titles(html.split("one-row", 1)[1].split("</section>", 1)[0])
+    assert shown == [f"Trip {i:03}" for i in reversed(range(5, LATEST_ON_HOME + 5))]
+    section = html.split("one-row", 1)[1].split("</section>", 1)[0]
+    assert "See everything you can join" in section          # after the row
+    assert "data-load-more" not in html and "partial" not in html

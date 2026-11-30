@@ -61,6 +61,7 @@ from .pagination import CursorPaginator, InvalidCursor
 from .notifications import NotificationService, describe, record_mentions
 from .saved import SavedActivityService
 from .scheduling import CalendarFeed, CalendarService, ConflictChecker
+from .scheduling import _now as local_now
 from . import ratelimit
 
 bp = Blueprint("main", __name__)
@@ -312,8 +313,10 @@ def index():
     if pending_invite:
         return redirect(url_for("main.invite", token=pending_invite))
 
+    # Not yet over, as in browse (participation.joinable_by).
     latest_activities, next_url = _paged(_university_scoped(
-        db.select(model.Activity).where(model.Activity.status == model.STATUS_OPEN)
+        db.select(model.Activity).where(model.Activity.status == model.STATUS_OPEN,
+                                        model.Activity.end_at > local_now())
     ), FEED_PAGE_SIZE)
     if request.args.get("partial") == "1":
         return _card_page(latest_activities, next_url, _conflicts_for(latest_activities))

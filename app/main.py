@@ -68,7 +68,7 @@ ALLOWED_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 
 # FR-PE-009: the options the activity form offers, the same ones the profile
 # form offers, so an activity's allowed genders can match a profile.
-GENDER_OPTIONS = ("Woman", "Man", "Non-binary", "Prefer not to say")
+GENDER_OPTIONS = ("Woman", "Man", "Non-binary", "Other", "Prefer not to say")
 
 # The form posts model column names, so a request maps onto ActivityService
 # without renaming. Destinations and allowed genders are lists.
@@ -401,6 +401,16 @@ def profile(user_id):
     follower_count = accepted(model.Follow.followee_id, user.id)
     following_count = accepted(model.Follow.follower_id, user.id)
 
+    preference = db.session.execute(
+        db.select(model.UserPreference).where(model.UserPreference.user_id == user.id)
+    ).scalar_one_or_none()
+
+    external_links = db.session.execute(
+        db.select(model.ExternalLink)
+        .where(model.ExternalLink.user_id == user.id)
+        .order_by(model.ExternalLink.id.asc())
+    ).scalars().all()
+
     return render_template(
         "main/profile.html",
         user=user,
@@ -410,6 +420,8 @@ def profile(user_id):
         follow_requests=follow_requests,
         follower_count=follower_count,
         following_count=following_count,
+        preference=preference,
+        external_links=external_links,
     )
 
 

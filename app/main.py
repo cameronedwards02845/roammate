@@ -368,11 +368,25 @@ def profile(user_id):
     upcoming_activities = [m.activity for m in memberships
                            if m.activity.end_at.replace(tzinfo=None) >= now]
 
+    follow_requests = []
     if viewer.id == user.id:
         follow_button = None  # viewing their own profile, no follow button
+        # FR-PROF-005: the owner reviews follows still waiting on them.
+        follow_requests = db.session.execute(
+            db.select(model.User)
+            .join(model.Follow, model.Follow.follower_id == model.User.id)
+            .where(model.Follow.followee_id == user.id,
+                   model.Follow.status == model.FOLLOW_PENDING)
+            .order_by(model.Follow.created_at)
+        ).scalars().all()
     else:
         follow = db.session.get(model.Follow, (viewer.id, user.id))
-        follow_button = "unfollow" if follow else "follow"
+        if follow is None:
+            follow_button = "follow"
+        elif follow.status == model.FOLLOW_PENDING:
+            follow_button = "requested"
+        else:
+            follow_button = "unfollow"
 
     # FR-PROF-005: counted here rather than with len(user.followers) so that a
     # PENDING follow on a private account is not counted as a follower, and so
@@ -393,6 +407,7 @@ def profile(user_id):
         past_activities=past_activities,
         upcoming_activities=upcoming_activities,
         follow_button=follow_button,
+        follow_requests=follow_requests,
         follower_count=follower_count,
         following_count=following_count,
     )
@@ -1158,9 +1173,7 @@ POLL_OVERLAP = timedelta(seconds=5)
 # --- FR-PROF-005 follows -----------------------------------------------------
 
 # FR-PROF-005 follow a user. A follow on a private account is created as
-# PENDING until the owner accepts.
-# GAP (FR-PROF-005): nothing accepts a PENDING follow yet, so a follow on a
-#   private account stays PENDING for good.
+# PENDING until the owner accepts it (follow_request_accept below).
 @bp.route("/follow/<user_id>", methods=["POST"])
 @flask_login.login_required
 def follow(user_id):
@@ -1242,7 +1255,39 @@ def user_following(user_id):
     return _follow_list(user_id, model.Follow.follower_id, model.Follow.followee_id)
 
 
-# FR-PROF-005 unfollow a user.
+# FR-PROF-005: the owner of a private account accepts or declines a PENDING
+# follow. Accepting makes it ACCEPTED; declining deletes the row, so the
+# requester can ask again later. Only the followee can do either, and only to
+# a follow that is still pending: anything else is a 404.
+def _pending_follow_or_404(follower_id):
+    follow_row = db.session.get(model.Follow, (follower_id, flask_login.current_user.id))
+    if follow_row is None or follow_row.status != model.FOLLOW_PENDING:
+        abort(404)
+    return follow_row
+
+
+@bp.route("/follow-requests/<follower_id>/accept", methods=["POST"])
+@flask_login.login_required
+def follow_request_accept(follower_id):
+    follow_row = _pending_follow_or_404(follower_id)
+    follow_row.status = model.FOLLOW_ACCEPTED
+    db.session.commit()
+    flash(f"{follow_row.follower.name} now follows you.")
+    return redirect(url_for("main.profile", user_id=flask_login.current_user.id))
+
+
+@bp.route("/follow-requests/<follower_id>/decline", methods=["POST"])
+@flask_login.login_required
+def follow_request_decline(follower_id):
+    follow_row = _pending_follow_or_404(follower_id)
+    db.session.delete(follow_row)
+    db.session.commit()
+    flash("Follow request declined.")
+    return redirect(url_for("main.profile", user_id=flask_login.current_user.id))
+
+
+# FR-PROF-005 unfollow a user, or cancel a follow request still PENDING:
+# either way the row goes.
 @bp.route("/unfollow/<user_id>", methods=["POST"])
 @flask_login.login_required
 def unfollow(user_id):

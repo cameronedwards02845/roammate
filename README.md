@@ -300,6 +300,33 @@ a forgotten `db migrate` is caught by the suite rather than in deployment.
 `render_as_batch` is on, which SQLite needs for anything beyond adding a
 column.
 
+### Deploying
+
+Production applies its own migrations. `vercel.json` makes Vercel's build
+step run `scripts/vercel_build.py`, which runs `db upgrade` after the
+dependencies install and before the deployment takes traffic. A failed
+migration fails the build, and the previous deployment keeps serving.
+
+- **Only production migrates.** Preview builds (every pushed branch) skip
+  it, so an unmerged pull request never changes the production schema.
+- **`DATABASE_URL_UNPOOLED` must be set for Production in Vercel**: the
+  owner role's direct (non-pooler) URL, the same one `migrations/env.py`
+  prefers. Without it the production build fails on purpose rather than
+  deploy code ahead of its schema.
+- **Migrations must work with the code already live.** The old deployment
+  serves until the new one is promoted, so it briefly runs against the new
+  schema. Adding a nullable column or an index is safe; removing or
+  renaming one takes two deploys (stop using it, then drop it).
+- **Rolling back a deployment does not roll back the schema.**
+
+To apply migrations to production by hand, point `DATABASE_URL_UNPOOLED` at it;
+`.env` may name a dev branch:
+
+```bash
+DATABASE_URL_UNPOOLED="$(neon connection-string production --role-name roammate-db_owner)" \
+  .venv/bin/flask --app app db upgrade
+```
+
 The local database is **`instance/roammate.sqlite`** — gitignored, created by
 `db upgrade`.
 

@@ -415,3 +415,194 @@ def test_accepting_needs_a_session(app, client, me, organizer, make_activity):
     client.post(f"/invite/{token}/accept")
 
     assert not member(activity, me)
+
+
+# --- invite by account ---------------------------------------------------------------
+
+def my_activity(me, **fields):
+    """An activity I organize, so the signed-in client can search and invite."""
+    errors, activity = ActivityService.create(me, {
+        "title": "Kayak day", "description": "Out on the lake.",
+        "meeting_point": "Thwing Center", "start_at": SOON.strftime("%Y-%m-%dT%H:%M"),
+        "end_at": (SOON + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M"),
+        "max_attendees": 6, **fields})
+    assert errors == []
+    EventBus.dispatch_published()
+    return activity
+
+
+def invite_account(activity, organizer, person):
+    errors, invitation = InvitationService.invite_account(activity.id, organizer, person.id)
+    assert errors == [], errors
+    deliver()
+    return invitation
+
+
+def people(client, activity, q):
+    response = client.get(f"/activity/{activity.id}/invites/people", query_string={"q": q})
+    return response.status_code, response.get_json()
+
+
+def test_search_finds_people_at_my_university_by_name(client, me, make_user):
+    activity = my_activity(me)
+    ada = make_user("Ada", "Byron")
+    make_user("Grace", "Hopper")
+    other = model.University(name="Elsewhere University", country="United States")
+    db.session.add(other)
+    db.session.commit()
+    make_user("Ada", "Elsewhere", university_id=other.id)
+    unfinished = make_user("Ada", "Unfinished")
+    unfinished.school_year = None                            # sign-up not finished
+    db.session.commit()
+
+    status, body = people(client, activity, "ada")
+
+    assert status == 200
+    assert [p["name"] for p in body["people"]] == ["Ada Byron"]
+    (found,) = body["people"]
+    assert found["id"] == ada.id and found["status"] == "available"
+    assert set(found) == {"id", "name", "school_year", "photo_url", "status", "reason"}
+    assert "@" not in str(body)                              # never an email address
+
+
+def test_search_matches_every_word_and_ignores_wildcards(client, me, make_user):
+    activity = my_activity(me)
+    make_user("Ada", "Byron")
+    make_user("Ada", "Lovelace-Smith")
+    assert [p["name"] for p in people(client, activity, "ada BYR")[1]["people"]] == ["Ada Byron"]
+    assert people(client, activity, "%")[1]["people"] == []
+    assert people(client, activity, "a")[1]["people"] == []  # too short to search
+
+
+def test_search_says_who_is_in_invited_or_cannot_join(client, me, make_user):
+    activity = my_activity(me, min_age=30)
+    young, older, invited = (make_user("Young", "Person"), make_user("Older", "Member"),
+                             make_user("Older", "Invited"))
+    young.birthday = datetime.date(2005, 1, 1)
+    older.birthday = invited.birthday = datetime.date(1980, 1, 1)
+    db.session.commit()
+    MembershipManager.add(activity, older.id, ATTENDEE)
+    db.session.commit()
+    invite_account(activity, me, invited)
+
+    found = {p["name"]: p for p in people(client, activity, "o")[1]["people"]
+             + people(client, activity, "older")[1]["people"]
+             + people(client, activity, "young")[1]["people"]}
+
+    assert found["Older Member"]["status"] == "member"
+    assert found["Older Invited"]["status"] == "invited"
+    assert found["Young Person"]["status"] == "ineligible"
+    assert "minimum age" in found["Young Person"]["reason"]
+
+
+def test_only_organizers_can_search(client, me, organizer, make_activity):
+    activity = make_activity()
+    MembershipManager.add(activity, me.id, ATTENDEE)
+    db.session.commit()
+    assert people(client, activity, "grace")[0] == 403
+
+
+def test_inviting_an_account_notifies_them_in_app_only(client, me, organizer, make_activity,
+                                                       outbox):
+    activity = make_activity()
+    invitation = invite_account(activity, organizer, me)
+
+    assert invitation.kind == model.INVITE_ACCOUNT and invitation.invitee_id == me.id
+    assert outbox == []                                       # no email
+    page = client.get("/notifications").get_data(as_text=True)
+    assert "Grace Hopper invited you to Lake trip" in page
+    assert f"/invite/{token_for(invitation)}/accept" in page
+    assert f"/invite/{token_for(invitation)}/decline" in page
+
+
+def test_accepting_from_the_notification_joins(client, me, organizer, make_activity):
+    activity = make_activity(approval=True)
+    invitation = invite_account(activity, organizer, me)
+
+    response = client.post(f"/invite/{token_for(invitation)}/accept")
+
+    assert response.status_code == 302
+    assert member(activity, me)
+    assert "/accept" not in client.get("/notifications").get_data(as_text=True)
+
+
+def test_declining_from_the_notification(client, me, organizer, make_activity):
+    activity = make_activity()
+    invitation = invite_account(activity, organizer, me)
+    token = token_for(invitation)
+
+    response = client.post(f"/invite/{token}/decline", data={"next": "notifications"})
+
+    assert response.headers["Location"].endswith("/notifications")
+    db.session.refresh(invitation)
+    assert invitation.declined_at is not None and not member(activity, me)
+    assert InvitationService.pending(activity) == []
+    page = client.get("/notifications").get_data(as_text=True)
+    assert f"/invite/{token}/decline" not in page
+    assert client.post(f"/invite/{token}/accept").status_code == 302
+    assert not member(activity, me)                          # a declined invite is spent
+
+
+def test_an_account_invite_is_for_that_account_only(client, me, organizer, make_user,
+                                                    make_activity):
+    activity = make_activity()
+    invitation = invite_account(activity, organizer, make_user("Someone", "Else"))
+    page = client.get(f"/invite/{token_for(invitation)}").get_data(as_text=True)
+    assert "sent to someone else" in page
+    client.post(f"/invite/{token_for(invitation)}/accept")
+    assert not member(activity, me)
+
+
+def test_reinviting_an_account_replaces_the_earlier_invite(me, organizer, make_activity):
+    activity = make_activity()
+    first = invite_account(activity, organizer, me)
+    second = invite_account(activity, organizer, me)
+    assert first.revoked_at is not None and second.revoked_at is None
+    assert InvitationService.pending(activity) == [second]
+
+
+@pytest.mark.parametrize("who", ["member", "elsewhere", "self", "nobody"])
+def test_who_cannot_be_invited_by_account(me, organizer, make_user, make_activity, who):
+    activity = make_activity()
+    if who == "member":
+        target = me.id
+        MembershipManager.add(activity, me.id, ATTENDEE)
+        db.session.commit()
+    elif who == "elsewhere":
+        other = model.University(name="Elsewhere University", country="United States")
+        db.session.add(other)
+        db.session.commit()
+        target = make_user("Far", "Away", university_id=other.id).id
+    elif who == "self":
+        target = organizer.id
+    else:
+        target = "no-such-user"
+    errors, _ = InvitationService.invite_account(activity.id, organizer, target)
+    assert errors and db.session.execute(
+        db.select(model.Invitation).where(model.Invitation.kind == model.INVITE_ACCOUNT)
+    ).first() is None
+
+
+def test_the_invite_dialog_route_invites_and_answers_json(client, me, make_user):
+    activity = my_activity(me)
+    ada = make_user("Ada", "Byron")
+    response = client.post(f"/activity/{activity.id}/invites/account",
+                           data={"user_id": ada.id}, headers={"Accept": "application/json"})
+    assert response.status_code == 201 and response.get_json() == {"invited": "Ada Byron"}
+    page = client.get(f"/activity/{activity.id}").get_data(as_text=True)
+    assert "Ada Byron" in page and "Find people" in page
+
+
+def test_an_email_invite_can_be_declined_but_a_link_cannot(client, me, organizer,
+                                                           make_activity, outbox):
+    activity = make_activity()
+    emailed = invite(activity, organizer)
+    client.post(f"/invite/{token_for(emailed)}/decline")
+    db.session.refresh(emailed)
+    assert emailed.declined_at is not None
+
+    shared = link(activity, organizer)
+    client.post(f"/invite/{token_for(shared)}/decline")
+    db.session.refresh(shared)
+    assert shared.declined_at is None
+    assert "Decline" not in client.get(f"/invite/{token_for(shared)}").get_data(as_text=True)

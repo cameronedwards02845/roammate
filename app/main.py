@@ -58,7 +58,7 @@ from .images import ImageService, image_url
 from .invitations import InvitationService, token_for
 from .messaging import MessageService
 from .pagination import CursorPaginator, InvalidCursor
-from .notifications import NotificationService, describe, record_mentions
+from .notifications import INVITED, NotificationService, describe, record_mentions
 from .saved import SavedActivityService
 from .scheduling import CalendarFeed, CalendarService, ConflictChecker
 from .scheduling import _now as local_now
@@ -730,6 +730,52 @@ def send_invites(activity_id):
     return _invites_back(activity_id)
 
 
+# FR-PE-011 find people to invite by account: the invite dialog's search
+# (static/js/invite_people.js). Organizers only; name, year and photo only.
+@bp.route("/activity/<activity_id>/invites/people")
+@flask_login.login_required
+def search_people(activity_id):
+    if ratelimit._too_many("search_people", limit=120, window_seconds=600):
+        return jsonify(errors=["Too many searches. Please wait a moment."]), 429
+    errors, found = InvitationService.search_people(
+        activity_id, flask_login.current_user, request.args.get("q"))
+    if errors:
+        return jsonify(errors=errors), 404 if NOT_FOUND in errors else 403
+    return jsonify(people=[{
+        "id": person.id,
+        "name": person.name,
+        "school_year": person.school_year,
+        "photo_url": image_url(person.profile_photo),
+        "status": status,
+        "reason": reason,
+    } for person, status, reason in found])
+
+
+# FR-PE-011 invite one account, in-app. Answers JSON to the dialog, or
+# redirects back to the panel for a plain form post.
+@bp.route("/activity/<activity_id>/invites/account", methods=["POST"])
+@flask_login.login_required
+def invite_account(activity_id):
+    if ratelimit._too_many("send_invites", limit=20, window_seconds=3600):
+        message = "You've sent a lot of invites. Please wait a while before sending more."
+        if _wants_json():
+            return jsonify(errors=[message]), 429
+        flash(message, "error")
+        return _invites_back(activity_id)
+    errors, invitation = InvitationService.invite_account(
+        activity_id, flask_login.current_user, request.form.get("user_id"))
+    if errors and NOT_FOUND in errors:
+        abort(404)
+    if _wants_json():
+        return (jsonify(errors=errors), 400) if errors else \
+            (jsonify(invited=invitation.invitee.name), 201)
+    if errors:
+        _flash_all(errors)
+    else:
+        flash(f"Invite sent to {invitation.invitee.name}.", "success")
+    return _invites_back(activity_id)
+
+
 @bp.route("/activity/<activity_id>/invites/<invitation_id>/revoke", methods=["POST"])
 @flask_login.login_required
 def revoke_invite(activity_id, invitation_id):
@@ -804,6 +850,20 @@ def accept_invite(token):
     flash("You're in!" if outcome == JOINED
           else "The activity is full, so you're on the waitlist.", "success")
     return redirect(url_for("main.activity", activity_id=activity.id))
+
+# FR-PE-011 the invitee says no to a personal invite. From the
+# notifications tab (next=notifications) it goes back there.
+@bp.route("/invite/<token>/decline", methods=["POST"])
+@flask_login.login_required
+def decline_invite(token):
+    errors, _ = InvitationService.decline(token, flask_login.current_user)
+    if errors:
+        _flash_all(errors)
+        return redirect(url_for("main.invite", token=token))
+    flash("Invite declined.", "success")
+    if request.form.get("next") == "notifications":
+        return redirect(url_for("main.notifications"))
+    return redirect(url_for("main.index"))
 
 # --- EXT-CAL-001 to 003 the activity calendar --------------------------------
 
@@ -1443,7 +1503,26 @@ def notifications():
     rows = [(n, *describe(n), n.read_at is None) for n in items]
     if any(unread for *_, unread in rows):
         NotificationService.mark_all_read(user)
-    return render_template("main/notifications.html", rows=rows)
+    return render_template("main/notifications.html", rows=rows,
+                           answerable=_answerable_invites(items, user))
+
+
+def _answerable_invites(items, user):
+    """FR-PE-011: {notification id: invite token} for invite notifications
+    the viewer can still accept or decline in place."""
+    answerable = {}
+    for notification in items:
+        if notification.type != INVITED:
+            continue
+        invitation = db.session.get(model.Invitation,
+                                    (notification.payload or {}).get("invitation_id") or "")
+        if invitation is None or invitation.kind not in model.PERSONAL_INVITE_KINDS:
+            continue
+        token = token_for(invitation)
+        found = InvitationService.lookup(token, user)
+        if not found.error and _role_in(invitation.activity, user) is None:
+            answerable[notification.id] = token
+    return answerable
 
 
 # FR-PROF-006 followed users prioritized; FR-AD-001 personalized feed.

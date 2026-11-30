@@ -436,7 +436,9 @@ def test_browse_flags_an_activity_that_clashes_with_one_youre_in(client, me, pee
 
     page = client.get("/browse_activities").get_data(as_text=True)
 
-    assert page.count(">Clashes with My trip<") == 1          # the label, not its tooltip
+    # One flag, on the clashing card, linking to the activity it clashes with.
+    assert page.count('class="conflict-flag"') == 1
+    assert "Clashes with My trip" in page
     assert "Overlapping hike" in page and "Free day" in page
 
 
@@ -457,7 +459,9 @@ def test_planning_events_count_as_plans(client, me, peer, make_activity):
     add_event(client, mine, title="Gear check", start=meetup, hours=2)
     other = make_activity(admin=peer, title="Evening", start=meetup + timedelta(hours=1))
 
-    assert ConflictChecker.for_user(me, [other]) == {other.id: "“Gear check” (planning event in My trip)"}
+    (clash,) = ConflictChecker.for_user(me, [other]).values()
+    assert clash.label == "“Gear check” (planning event in My trip)"
+    assert (clash.kind, clash.activity_title) == ("event", "My trip")
 
 
 def test_an_activity_never_clashes_with_itself_or_its_own_events(client, me, make_activity):
@@ -596,3 +600,22 @@ def test_the_page_loads_the_calendar_script(client, me, make_activity):
     assert "js/calendar.js" in page
     assert 'id="calendar-popover"' in page
     assert f'data-panel-url="/activity/{activity.id}/calendar/panel"' in page
+
+
+def test_the_clash_flag_links_to_and_explains_what_it_clashes_with(client, me, peer,
+                                                                  make_activity):
+    mine = make_activity(title="My trip", start=SOON + timedelta(days=5))
+    meetup = SOON + timedelta(days=1)
+    add_event(client, mine, title="Gear check", start=meetup, hours=2)
+    make_activity(admin=peer, title="Overlapping hike", start=meetup)
+
+    page = client.get("/browse_activities").get_data(as_text=True)
+
+    flag = page[page.index('class="conflict-flag"'):]
+    flag = flag[:flag.index("</a>")]
+    assert f'href="/activity/{mine.id}#calendar"' in page
+    assert "Clashes with “Gear check” (planning event in My trip)" in flag
+    assert "A planning event in <em>My trip</em>" in flag
+    assert meetup.strftime("%a %b %d") in flag
+    # The card is still one link to its own activity, beside the flag's.
+    assert 'class="card-link"' in page

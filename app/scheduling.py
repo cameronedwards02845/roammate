@@ -92,7 +92,7 @@ def _commitments(user, now):
 
     `title` is what a clash flag names, so a planning event says which
     activity it belongs to: an event called "test" in an activity called
-    "test" otherwise reads as nonsense."""
+    "test" otherwise reads as nonsense. `kind` is "main" or "event"."""
     activities = db.session.execute(
         db.select(model.Activity)
         .join(model.ActivityMembership)
@@ -106,7 +106,8 @@ def _commitments(user, now):
             if item.end > now:
                 title = (activity.title if item.kind == "main"
                          else f"“{item.title}” (planning event in {activity.title})")
-                blocks.append((item.start, item.end, activity.id, title))
+                blocks.append((item.start, item.end, activity.id, title,
+                               item.kind, activity.title))
     return blocks
 
 
@@ -371,12 +372,20 @@ class CalendarFeed:
 
 # --- EXT-CAL-003 clashes with your other plans ----------------------------
 
+# EXT-CAL-003: what an activity clashes with, for the flag on its card
+# (main/_clash_flag.html): `label` names it, the rest says where it is and
+# when, so the flag can explain itself and link to the clashing activity.
+# `kind` is "main" for the activity itself, "event" for one of its
+# planning events.
+Clash = namedtuple("Clash", "label kind activity_id activity_title start end")
+
+
 class ConflictChecker:
 
     @staticmethod
     def for_user(user, activities, now=None):
-        """{activity id: title of the plan it clashes with} for those of
-        `activities` that overlap something the user has signed up to.
+        """{activity id: Clash} for those of `activities` that overlap
+        something the user has signed up to.
 
         An activity never clashes with itself or its own planning events.
         """
@@ -387,8 +396,9 @@ class ConflictChecker:
             start, end = _naive(activity.start_at), _naive(activity.end_at)
             if end <= now:
                 continue
-            for block_start, block_end, activity_id, title in blocks:
+            for block_start, block_end, activity_id, title, kind, activity_title in blocks:
                 if activity_id != activity.id and _overlaps(block_start, block_end, start, end):
-                    clashes[activity.id] = title
+                    clashes[activity.id] = Clash(title, kind, activity_id, activity_title,
+                                                 block_start, block_end)
                     break
         return clashes

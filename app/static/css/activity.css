@@ -539,9 +539,15 @@ fieldset.field {
   background: #fff;
   border: 1px solid var(--line);
   border-radius: 12px;
-  overflow: hidden;
   color: inherit;
   text-decoration: none;
+}
+
+/* Not overflow: hidden, which would clip the clash popover; the image
+   rounds its own top corners instead. */
+.card > img,
+.card > .image-placeholder {
+  border-radius: 11px 11px 0 0;
 }
 
 .card:hover {
@@ -808,6 +814,8 @@ button.calendar-item.event:hover { background: #f8e2b8; }
 }
 
 .conflict-flag {
+  position: relative;
+  z-index: 2;              /* above the card's stretched link */
   display: inline-block;
   padding: 0.1rem 0.55rem;
   font-size: 0.78rem;
@@ -816,6 +824,53 @@ button.calendar-item.event:hover { background: #f8e2b8; }
   background: #fbe9e6;
   border: 1px solid #d08a7e;
   border-radius: 999px;
+  text-decoration: none;
+}
+
+.conflict-flag:hover,
+.conflict-flag:focus-visible {
+  color: #6e2419;
+  border-color: #8a2f23;
+}
+
+/* What the flag clashes with, on hover or keyboard focus. */
+.conflict-detail {
+  display: none;
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 3;
+  width: max-content;
+  max-width: min(18rem, 80vw);
+  padding: 0.6rem 0.75rem;
+  font-size: 0.85rem;
+  font-weight: 400;
+  line-height: 1.4;
+  color: var(--ink);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(15, 61, 62, 0.18);
+  white-space: normal;
+}
+
+.conflict-detail > * {
+  display: block;
+}
+
+.conflict-detail strong {
+  color: #8a2f23;
+}
+
+.conflict-detail-link {
+  margin-top: 0.35rem;
+  color: var(--brand);
+  font-weight: 600;
+}
+
+.conflict-flag:hover .conflict-detail,
+.conflict-flag:focus-visible .conflict-detail {
+  display: block;
 }
 
 .calendar-notice {

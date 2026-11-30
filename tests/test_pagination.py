@@ -71,7 +71,7 @@ def titles(html):
     home page has other sections of cards above the paged one."""
     if "data-infinite" in html:
         html = html.split("data-infinite", 1)[1].split("</section>", 1)[0]
-    return re.findall(r"<h4>(Trip \d{3})</h4>", html)
+    return re.findall(r'class="card-link"[^>]*>(Trip \d{3})</a>', html)
 
 
 def scroll(client, url, before_each_page=None):

@@ -36,7 +36,7 @@ from . import model
 from .activities import NOT_FOUND, ActivityService, MembershipManager
 from .events import EventBus
 from .activity_rules import (
-    ADMIN, APPROVAL_REQUIRED, CANCELLED,
+    ADMIN, APPROVAL_REQUIRED, CANCELLED, SCHOOL_YEARS,
     ActivityStatusMachine, EligibilityChecker, years_between,
 )
 
@@ -81,6 +81,61 @@ def _eligibility(activity, user, capacity=True):
         viewer_university=user.university_id,
         activity_university=activity.university_id,
     )
+
+
+def joinable_by(user):
+    """_eligibility as SQL conditions on Activity, for listing what `user`
+    could join (FR-AD-002) without loading every activity to check it.
+
+    Each condition is the database form of one EligibilityChecker rule, read
+    the same way _eligibility reads the activity's columns; a change to one
+    must be made to the other (tests/test_browse.py checks they agree).
+    """
+    a = model.Activity
+
+    def unset(column):
+        return db.or_(column.is_(None), column == "")
+
+    conditions = [
+        # FR-PROF-009
+        a.university_id == user.university_id,
+        # FR-PE-008
+        a.status.in_([model.STATUS_OPEN, model.STATUS_APPROVAL_REQUIRED]),
+        # FR-PE-004
+        a.attendee_count < a.max_attendees,
+        # FR-PE-003
+        ~db.exists().where(model.ActivityMembership.activity_id == a.id,
+                           model.ActivityMembership.user_id == user.id),
+    ]
+
+    # FR-PE-005 age: an activity with any bound needs the viewer's age.
+    if user.age is None:
+        conditions += [a.min_age.is_(None), a.max_age.is_(None)]
+    else:
+        conditions += [db.or_(a.min_age.is_(None), a.min_age <= user.age),
+                       db.or_(a.max_age.is_(None), a.max_age >= user.age)]
+
+    # FR-PE-005 school year. Activity bounds are validated to be SCHOOL_YEARS
+    # in order, so "inside the range" is: the minimum is not above the
+    # viewer's year and the maximum is not below it.
+    if user.school_year in SCHOOL_YEARS:
+        position = SCHOOL_YEARS.index(user.school_year)
+        conditions += [
+            db.or_(unset(a.min_year), a.min_year.not_in(SCHOOL_YEARS[position + 1:])),
+            db.or_(unset(a.max_year), a.max_year.not_in(SCHOOL_YEARS[:position])),
+        ]
+    else:
+        conditions += [unset(a.min_year), unset(a.max_year)]
+
+    # FR-PE-009 gender: allowed_genders is a comma-separated list.
+    if user.gender:
+        listed = ("," + a.allowed_genders + ",").contains(
+            "," + user.gender + ",", autoescape=True)
+        conditions.append(db.or_(unset(a.allowed_genders), listed))
+    else:
+        conditions.append(unset(a.allowed_genders))
+
+    return conditions
 
 
 class WaitlistService:

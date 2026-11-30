@@ -1,9 +1,10 @@
-{# FR-AD-002 browse joinable activities with filters; FR-AD-003 the age
-   filter uses the viewer's own age, applied in main.browse_activities.
+{# FR-AD-002 browse joinable activities with filters; FR-AD-003 the viewer's
+   own eligibility (age, school year, gender preference) is applied in
+   main.browse_activities, not chosen here.
    EXT-CAL-003: cards flag clashes with the viewer's other plans, and
    hide_conflicts drops them.
    Expects: activities, activity_types, filters (the request's query string),
-   conflicts, hide_conflicts. #}
+   school_years, conflicts, hide_conflicts. #}
 {% extends 'base.html' %}
 
 {% block head %}
@@ -36,6 +37,17 @@
       <label for="max_budget">Max budget ($)</label>
       <input type="number" id="max_budget" name="max_budget" min="0" step="1" value="{{ filters.get('max_budget', '') }}" />
     </div>
+    {% for name, label in (('min_year', 'Years from'), ('max_year', 'Years to')) %}
+    <div class="field">
+      <label for="{{ name }}">{{ label }}</label>
+      <select id="{{ name }}" name="{{ name }}">
+        <option value="">Any</option>
+        {% for year in school_years %}
+        <option value="{{ year }}" {% if filters.get(name) == year %}selected{% endif %}>{{ year }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    {% endfor %}
     <div class="field">
       <label for="start_date">From</label>
       <input type="date" id="start_date" name="start_date" value="{{ filters.get('start_date', '') }}" />

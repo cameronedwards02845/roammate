@@ -43,7 +43,6 @@ from flask import (
 )
 import flask_login
 
-from sqlalchemy import or_
 from werkzeug.utils import secure_filename
 
 from . import activity_types
@@ -53,7 +52,7 @@ from .activities import (
     DEFAULT_FORUM_TOPIC, FIELD_GROUPS, NOT_FOUND, ActivityService, MembershipManager,
 )
 from .activity_rules import SCHOOL_YEARS, ActivityStatusMachine, RolePolicy
-from .participation import JOINED, ParticipationService
+from .participation import JOINED, ParticipationService, joinable_by
 from .feed import FeedService
 from .images import ImageService, image_url
 from .invitations import InvitationService, token_for
@@ -1230,9 +1229,8 @@ def unfollow(user_id):
 
 # FR-AD-002 browse with filters; FR-AD-003 age eligibility computed from the
 # viewer's birthday.
-# GAP (FR-AD-002): the school-year range filter the requirement lists is not
-#   implemented, though the schema has the columns. Filters on origin and
-#   destination are not in the requirement.
+# Filters on meeting point and destination are beyond FR-AD-002; they are
+#   kept, and belong in the SRS.
 # GAP (FR-AD-006): no cursor, so this is one page rather than infinite scroll.
 #   The design uses keyset pagination on (created_at, id).
 @bp.route("/browse_activities")
@@ -1244,11 +1242,9 @@ def browse_activities():
     activities_query = _university_scoped(db.select(model.Activity))
 
     # FR-AD-002: "Only joinable activities should be shown" -- not full, not
-    # closed, and age-eligible for this viewer.
-    activities_query = activities_query.where(
-        model.Activity.status.in_([model.STATUS_OPEN, model.STATUS_APPROVAL_REQUIRED]),
-        model.Activity.attendee_count < model.Activity.max_attendees,
-    )
+    # closed, and nothing EligibilityChecker would refuse this viewer (age,
+    # school year, gender preference, already a member).
+    activities_query = activities_query.where(*joinable_by(user))
 
     type_id = request.args.get("type_id", type=int)
     if type_id:
@@ -1258,14 +1254,16 @@ def browse_activities():
     if max_budget:
         activities_query = activities_query.where(model.Activity.budget <= max_budget)
 
-    # FR-AD-003: the filter is on the VIEWER's age, derived from their
-    # birthday. An activity qualifies when the viewer falls inside its own
-    # min_age..max_age bounds.
-    if user.age is not None:
+    # FR-AD-002 school-year range: activities limited to years inside it. An
+    # unset bound on the activity is the first or last year, so an activity
+    # open to everyone matches only the full range.
+    min_year, max_year = request.args.get("min_year"), request.args.get("max_year")
+    if min_year in SCHOOL_YEARS and SCHOOL_YEARS.index(min_year) > 0:
         activities_query = activities_query.where(
-            or_(model.Activity.min_age.is_(None), model.Activity.min_age <= user.age),
-            or_(model.Activity.max_age.is_(None), model.Activity.max_age >= user.age),
-        )
+            model.Activity.min_year.in_(SCHOOL_YEARS[SCHOOL_YEARS.index(min_year):]))
+    if max_year in SCHOOL_YEARS and SCHOOL_YEARS.index(max_year) < len(SCHOOL_YEARS) - 1:
+        activities_query = activities_query.where(
+            model.Activity.max_year.in_(SCHOOL_YEARS[:SCHOOL_YEARS.index(max_year) + 1]))
 
     start_date = request.args.get("start_date")
     if start_date:
@@ -1300,6 +1298,7 @@ def browse_activities():
 
     return render_template("main/browse_activities.html", activities=activities,
                            activity_types=activity_types.all_types(), filters=request.args,
+                           school_years=SCHOOL_YEARS,
                            conflicts=conflicts, hide_conflicts=hide_conflicts)
 
 # --- Notifications -----------------------------------------------------------

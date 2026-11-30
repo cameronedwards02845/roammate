@@ -626,7 +626,7 @@ def activity(activity_id, forum_topic=None):
         month_view = CalendarService.month(activity, request.args.get("month"))
         # A refused form comes back as query values, so nothing typed is lost.
         new_event = {name: request.args.get(f"new_{name}", "")
-                     for name in ("title", "start", "end", "notes")}
+                     for name in ("title", "start", "end", "notes", "location")}
 
     return render_template(
         "main/activity.html",
@@ -800,7 +800,7 @@ def add_calendar_event(activity_id):
     form = request.form
     errors, event = CalendarService.add_event(
         activity_id, flask_login.current_user, form.get("title"),
-        form.get("start_at"), form.get("end_at"), form.get("notes"))
+        form.get("start_at"), form.get("end_at"), form.get("notes"), form.get("location"))
     if errors and NOT_FOUND in errors:
         abort(404)
     # js/calendar.js asks for JSON, then re-fetches the panel in place.
@@ -812,7 +812,8 @@ def add_calendar_event(activity_id):
         _flash_all(errors)
         return _calendar(activity_id, new_title=form.get("title", ""),
                          new_start=form.get("start_at", ""), new_end=form.get("end_at", ""),
-                         new_notes=form.get("notes", ""))
+                         new_notes=form.get("notes", ""),
+                         new_location=form.get("location", ""))
 
     flash("Added to the calendar.", "success")
     return _calendar(activity_id, month=event.start_at.strftime("%Y-%m"))

@@ -49,12 +49,13 @@
           data-kind="{{ 'Activity' if item.kind == 'main' else 'Planning event' }}"
           data-title="{{ item.title }}"
           data-when="{{ when(item.start, item.end) }}"
-          data-where="{{ activity.meeting_point }}"
           {% if item.event %}
+          data-where="{{ item.event.location or '' }}"
           data-notes="{{ item.event.notes or '' }}"
           data-by="{{ 'Added by ' ~ item.event.creator.name if item.event.creator else '' }}"
           {% if can_plan %}data-remove-url="{{ url_for('main.delete_calendar_event', activity_id=activity.id, event_id=item.event.id) }}"{% endif %}
           {% else %}
+          data-where="{{ activity.meeting_point }}"
           data-notes="{{ activity.description | truncate(160) }}"
           {% endif %}
           aria-label="{{ item.title }}, {{ when(item.start, item.end) }}">
@@ -79,7 +80,7 @@
   <li>
     <div>
       <strong>{{ event.title }}</strong>
-      <div class="muted">{{ when(event.start_at, event.end_at) }}</div>
+      <div class="muted">{{ when(event.start_at, event.end_at) }}{% if event.location %} &middot; {{ event.location }}{% endif %}</div>
       {% if event.notes %}<div>{{ event.notes }}</div>{% endif %}
     </div>
     {% if can_plan %}
@@ -108,6 +109,10 @@
     <div class="field">
       <label for="event-end">Ends</label>
       <input type="datetime-local" id="event-end" name="end_at" required value="{{ new_event.end if new_event }}" />
+    </div>
+    <div class="field wide">
+      <label for="event-location">Location <span class="muted">(optional)</span></label>
+      <input type="text" id="event-location" name="location" maxlength="300" value="{{ new_event.location if new_event }}" />
     </div>
     <div class="field wide">
       <label for="event-notes">Notes <span class="muted">(optional)</span></label>

@@ -493,6 +493,10 @@ class CalendarEvent(db.Model):
                             nullable=False)
     title = db.Column(db.String(200), nullable=False)
     notes = db.Column(db.String(MAX_DESCRIPTION_LENGTH))
+    # Where this event happens, which is often not the activity's own
+    # meeting point (a packing meetup at someone's dorm). Null means none
+    # was given; it never falls back to Activity.meeting_point.
+    location = db.Column(db.String(300))
     start_at = db.Column(db.DateTime(timezone=True), nullable=False)
     end_at = db.Column(db.DateTime(timezone=True), nullable=False)
     created_by = db.Column(db.String(36),

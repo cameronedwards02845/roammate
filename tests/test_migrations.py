@@ -86,7 +86,7 @@ def test_the_rls_migration_is_a_no_op_on_sqlite(migrated_app):
 
 def test_every_revision_is_applied(migrated_app):
     head = db.session.execute(db.text("select version_num from alembic_version")).scalar()
-    assert head == "b7c1e0d9a4f2"
+    assert head == "c4e8a1f0b2d3"
 
 
 def test_one_live_invite_link_per_activity_survives_the_migration(migrated_app):

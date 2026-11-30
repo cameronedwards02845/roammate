@@ -95,7 +95,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0.6rem 0;
+  /* Simple.css draws the details as a box; the summary fills its top. */
+  padding: 0.7rem 1rem;
   font-size: 1.05rem;
   font-weight: 600;
   color: var(--brand, #0f3d3e);
@@ -125,8 +126,8 @@
 
 .account-settings summary:focus-visible {
   outline: 2px solid var(--brand, #0f3d3e);
-  outline-offset: 4px;
-  border-radius: 4px;
+  outline-offset: -2px;
+  border-radius: var(--standard-border-radius, 6px);
 }
 
 .account-settings > h3:first-of-type {

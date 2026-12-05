@@ -65,8 +65,8 @@ def make_activity(db, university, make_user):
         fields = dict(
             university_id=university.id, creator_id=admin.id, title="Concert",
             description="Come along.", meeting_point="Thwing Center",
-            start_at=datetime.datetime(2026, 12, 1, 18),
-            end_at=datetime.datetime(2026, 12, 1, 22),
+            start_at=datetime.datetime(2030, 12, 1, 18),
+            end_at=datetime.datetime(2030, 12, 1, 22),
             max_attendees=max_attendees, status=status,
         )
         fields.update(overrides)

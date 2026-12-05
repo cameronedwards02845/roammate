@@ -31,7 +31,6 @@ def app(monkeypatch, identity, clerk_calls, tmp_path):
         "TESTING": True,
         "CLERK_SECRET_KEY": "sk_test_stub",
         "CLERK_PUBLISHABLE_KEY": "pk_test_stub",
-        "PROFILE_PIC_DIR": str(tmp_path / "uploads"),
     })
 
     # Signed-in state is controlled by this flag rather than by a real cookie.

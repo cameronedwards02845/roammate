@@ -57,6 +57,9 @@ class RolePolicy:
         "transfer_admin":    {ADMIN},
         "remove_member":     {ADMIN},
         "leave":             {ADMIN, EDITOR, ATTENDEE},
+        # EXT-CAL-001, not in the design's matrix. Organizers only, because a
+        # planning event lands in every member's subscribed calendar.
+        "schedule_event":    {ADMIN, EDITOR},
     }
 
     @classmethod
@@ -214,8 +217,15 @@ class EligibilityChecker:
               viewer_age=None, min_age=None, max_age=None,
               viewer_school_year=None, allowed_years=None,
               viewer_gender=None, allowed_genders=None,
-              viewer_university=None, activity_university=None):
+              viewer_university=None, activity_university=None,
+              ends_at=None, now=None):
         errors = []
+
+        # Nobody joins something that is over. Until its end, latecomers may
+        # still join an activity already under way. Both are wall-clock times
+        # in the calendar's zone, as activities store them.
+        if ends_at is not None and now is not None and ends_at <= now:
+            errors.append("This activity has already ended.")
 
         # FR-PROF-009: same university, always, not only when finalized.
         if activity_university and viewer_university != activity_university:

@@ -219,6 +219,10 @@ class AccountDeletionService:
             current_app.logger.error("Clerk deletion failed for %s: %s", provider_user_id, error)
             return ["Could not delete your account. Please try again later."], False
 
+        # The profile photo is the user's own data; activity images they
+        # uploaded stay with the activity (StoredImage.uploaded_by is nulled).
+        from .images import ImageService
+        ImageService.discard(user.profile_photo_key)
         db.session.delete(user)
         db.session.commit()
         SessionManager.end()
@@ -278,6 +282,11 @@ class DataExportService:
                     for follow in user.followers
                 ],
             },
+            "saved_activities": [
+                {"activity_id": saved.activity_id, "title": saved.activity.title,
+                 "since": saved.created_at.isoformat()}
+                for saved in user.saved_activities
+            ],
             "memberships": [
                 {"activity": membership.activity.title, "role": membership.role,
                  "joined_at": membership.joined_at.isoformat()}
@@ -289,5 +298,19 @@ class DataExportService:
                  "deleted": message.is_deleted}
                 for message in user.messages
             ],
+            # EXT-CAL: the calendar feed setting and the planning events they
+            # created. The feed URL itself is left out: it is a credential.
+            "calendar": {
+                "feed_enabled": bool(user.preference and user.preference.calendar_feed_enabled),
+                "events_created": [
+                    {"activity": event.activity.title, "title": event.title,
+                     "start_at": event.start_at.isoformat(), "end_at": event.end_at.isoformat(),
+                     "notes": event.notes, "location": event.location}
+                    for event in db.session.execute(
+                        db.select(model.CalendarEvent)
+                        .where(model.CalendarEvent.created_by == user.id)
+                    ).scalars()
+                ],
+            },
         }
         return data

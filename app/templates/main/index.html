@@ -1,6 +1,7 @@
-{# FR-AD-001 home feed, FR-AD-004 card contents. FR-AD-006 infinite scroll
-   is not implemented yet: main.index sends the four newest OPEN activities.
-   Expects: latest_activities, my_activities. #}
+{# FR-AD-001 home feed, FR-AD-004 card contents. "New at ..." is one row of
+   the newest OPEN activities (.one-row, activity.css), and links to browse
+   for the rest.
+   Expects: latest_activities, my_activities, for_you, conflicts, saved_activities. #}
 {% extends 'base.html' %}
 
 {% block head %}
@@ -33,10 +34,35 @@
     {% endif %}
   </section>
 
+  {# FR-AD-005: private to the viewer, like the rest of this page. #}
+  {% if saved_activities %}
+  <section class="panel">
+    <h3>Saved for later</h3>
+    <div class="card-grid">
+      {% for activity in saved_activities %}
+      {% include 'main/_activity_card.html' %}
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+
+  {% if for_you %}
+  <section class="panel">
+    <h3>For you</h3>
+    <div class="card-grid">
+      {% for item in for_you %}
+      {% set activity = item.activity %}
+      {% include 'main/_activity_card.html' %}
+      {% endfor %}
+    </div>
+    <p><a href="{{ url_for('main.feed') }}">See your full feed →</a></p>
+  </section>
+  {% endif %}
+
   <section class="panel">
     <h3>New at {{ current_user.university_name }}</h3>
     {% if latest_activities %}
-    <div class="card-grid">
+    <div class="card-grid one-row">
       {% for activity in latest_activities %}
       {% include 'main/_activity_card.html' %}
       {% endfor %}

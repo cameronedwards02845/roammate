@@ -15,7 +15,7 @@
     <div class="profile-container">
         {% if user.profile_photo and user.profile_photo != 'None' and user.profile_photo.strip() != '' %}
             <img class="profile-photo"
-                src="{{ url_for('static', filename='resources/' ~ user.profile_photo) }}"
+                src="{{ image_url(user.profile_photo) }}"
                 alt="{{ user.name }}"
                 onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';" />
             <div class="profile-photo profile-avatar-placeholder" style="display: none;">
@@ -32,6 +32,7 @@
                 </svg>
             </div>
         {% endif %}
+        <h2>{{ user.name }}</h2>
         {% if not user.is_deleted %}
         <p>{{ user.school_year }}{% if user.university_name %} at {{ user.university_name }}{% endif %}</p>
         {% if user.age %}<p>Age {{ user.age }}</p>{% endif %}
@@ -60,29 +61,115 @@
         </div>
 
         {# FR-PROF-005: follow / unfollow, only when viewing someone else.
-           follow_button is "follow", "unfollow", or None on your own profile.
+           follow_button is "follow", "unfollow", "requested" (a PENDING
+           follow on a private account), or None on your own profile.
            There is no single toggle route: main.follow and main.unfollow are
-           separate endpoints, so the form posts to whichever applies. #}
+           separate endpoints, so the form posts to whichever applies.
+           Cancelling a request is an unfollow: both delete the row. #}
         {% if follow_button %}
         <div class="profile-actions">
-            <form action="{{ url_for('main.' ~ follow_button, user_id=user.id) }}" method="POST">
+            <form action="{{ url_for('main.follow' if follow_button == 'follow' else 'main.unfollow', user_id=user.id) }}" method="POST">
                 <button type="submit"
-                    class="follow-btn {% if follow_button == 'unfollow' %}following{% endif %}">
-                    {% if follow_button == 'unfollow' %}Unfollow{% else %}Follow{% endif %}
+                    class="follow-btn {% if follow_button != 'follow' %}following{% endif %}">
+                    {% if follow_button == 'unfollow' %}Unfollow{% elif follow_button == 'requested' %}Cancel request{% else %}Follow{% endif %}
                 </button>
             </form>
+            {% if follow_button == 'requested' %}
+            <p class="muted">Requested. {{ user.first_name }} approves followers.</p>
+            {% endif %}
         </div>
         {% endif %}
 
-        {# FR-PROF-008: External social and messaging contacts #}
-        {% if user.social_links %}
-        <h3>Social Contacts</h3>
-        <ul class="social-links-list">
-            {% for platform, link in user.social_links.items() %}
-            <li><a href="{{ link }}" target="_blank" rel="noopener noreferrer">{{ platform | capitalize }}</a></li>
-            {% endfor %}
-        </ul>
+        {# FR-PROF-005: follows waiting on the owner's approval, owner only. #}
+        {% if follow_requests %}
+        <section class="follow-requests" aria-labelledby="follow-requests-title">
+            <h3 id="follow-requests-title">Follow requests</h3>
+            <ul>
+                {% for requester in follow_requests %}
+                <li>
+                    <a href="{{ url_for('main.profile', user_id=requester.id) }}">{{ requester.name }}</a>
+                    <span class="muted">{{ requester.school_year }}</span>
+                    <form action="{{ url_for('main.follow_request_accept', follower_id=requester.id) }}" method="POST">
+                        <button type="submit" class="follow-btn">Accept</button>
+                    </form>
+                    <form action="{{ url_for('main.follow_request_decline', follower_id=requester.id) }}" method="POST">
+                        <button type="submit" class="follow-btn following">Decline</button>
+                    </form>
+                </li>
+                {% endfor %}
+            </ul>
+        </section>
         {% endif %}
+
+        {# FR-PROF-007: Activity preferences #}
+        {% if preference and (
+            preference.interests
+            or preference.min_age is not none
+            or preference.max_age is not none
+            or preference.min_year
+            or preference.max_year
+            or preference.preferred_genders
+        ) %}
+        <section class="profile-preferences">
+            <h3>Activity Preferences</h3>
+            {% if preference.interests %}
+            <p><strong>Interests:</strong> {{ preference.interests }}</p>
+            {% endif %}
+            {% if preference.min_age is not none or preference.max_age is not none %}
+            <p>
+                <strong>Age range:</strong>
+                {{ preference.min_age if preference.min_age is not none else 'Any' }}
+                &ndash;
+                {{ preference.max_age if preference.max_age is not none else 'Any' }}
+            </p>
+            {% endif %}
+            {% if preference.min_year or preference.max_year %}
+            <p>
+                <strong>School year:</strong>
+                {{ preference.min_year or 'Any' }}
+                &ndash;
+                {{ preference.max_year or 'Any' }}
+            </p>
+            {% endif %}
+            {% if preference.preferred_genders %}
+            <p><strong>Preferred genders:</strong> {{ preference.preferred_genders }}</p>
+            {% endif %}
+        </section>
+        {% endif %}
+
+        {# FR-PROF-008, NFR-SECU-005: External social, escaped, and scheme-checked #}
+        {% set links = external_links if external_links is defined else user.external_links %}
+        {% if links %}
+        <section class="profile-links">
+            <h3>Social Contacts</h3>
+            <ul class="social-links-list">
+                {% for item in links %}
+                {% set val = (item.url_or_handle or '') | trim %}
+                {% set val_lower = val | lower %}
+                <li>
+                    <strong>{{ item.platform }}:</strong>
+                    {% if val_lower.startswith('https://') or val_lower.startswith('http://') %}
+                    <a href="{{ val }}" target="_blank" rel="noopener noreferrer nofollow">{{ val }}</a>
+                    {% else %}
+                    <span>{{ val }}</span>
+                    {% endif %}
+                </li>
+                {% endfor %}
+            </ul>
+        </section>
+        {% endif %}
+
+        {% if current_user.id == user.id %}
+        <p class="edit-profile"><a href="{{ url_for('auth.edit_profile') }}">Edit profile</a></p>
+        {% endif %}
+
+        {# Right under the edit button, where "Profile updated." belongs after
+           a save -- not below every activity. #}
+        <div class="flash-messages">
+            {% for message in get_flashed_messages() %}
+            <p class="flash-message">{{ message }}</p>
+            {% endfor %}
+        </div>
 
         {# FR-PROF-001: past and upcoming activities, each with a date and a
            link to the activity. #}
@@ -103,16 +190,6 @@
                 <p class="muted">None yet.</p>
             {% endfor %}
         </div>
-        {% endif %}
-
-        <div class="flash-messages">
-            {% for message in get_flashed_messages() %}
-            <p class="flash-message">{{ message }}</p>
-            {% endfor %}
-        </div>
-
-        {% if current_user.id == user.id %}
-        <p><a href="{{ url_for('auth.edit_profile') }}">Edit profile</a></p>
         {% endif %}
     </div>
 </div>

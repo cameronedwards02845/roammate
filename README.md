@@ -87,7 +87,51 @@ Three things worth knowing about those values:
   `npx -y clerk@latest users create --email <you>+clerk_test@example.com ...`
   and use verification code `424242`.
 
-## Requirement traceability in the code
+## Activity calendars
+
+Activity calendars, calendar feeds and clash flags are in
+`app/scheduling.py`, tagged `EXT-CAL-001`…`003` since they go beyond the
+SRS (`grep -rn "EXT-CAL" app/`).
+
+| | Feature | Where |
+|---|---|---|
+| EXT-CAL-001 | Calendar on the activity page: the activity plus planning events added by Admin/Editors | `CalendarService`; `model.CalendarEvent`; panel in `activity.html` |
+| EXT-CAL-002 | A private subscription feed of every activity you're in, and a one-off `.ics` download per activity | `CalendarFeed`; `app/ics.py`; `/settings/calendar` |
+| EXT-CAL-003 | Clash flags on activity cards, and "Hide clashes with my plans" on browse | `ConflictChecker` |
+
+**No OAuth.** Google, Apple and Outlook all subscribe to an iCalendar URL,
+so there is no Google Cloud project, no consent screen and no app
+verification, and it works with every calendar app. The feed URL is the
+credential, since calendar apps fetch it with no session. Its token is an
+HMAC of the user id and `user_preferences.calendar_feed_version`, so nothing
+secret is stored. "Make a new link" and "Turn off" both bump the version,
+which kills every earlier URL. Rotating `SECRET_KEY` invalidates every
+feed link, so users would need to subscribe again.
+
+The feed route is public (`auth.PUBLIC_ENDPOINTS`) and keyed by the Clerk
+user id. That is the identity row-level security scopes by, so the lookup
+can see the one user the URL names, and nothing is returned unless the token
+checks out.
+
+**Clashes** are checked against what RoamMate already knows: the
+activities you're in and their planning events. They cost no external
+call and are always current.
+
+Things to know for a demo:
+
+- **Google refreshes subscribed calendars every few hours**, and on its own
+  schedule. To show an activity landing in a calendar on the spot, use
+  **Add to my calendar (.ics)** on the activity page, which imports
+  immediately.
+- **Google and Outlook fetch the feed from their own servers**, so they
+  can't reach `localhost`. Apple Calendar on the same machine can. A
+  subscription to Google needs the deployed site; the settings page says so
+  when it is served from localhost.
+- `CALENDAR_TIMEZONE` (default `America/New_York`): activity times are
+  wall-clock with no zone, and the feed sends UTC, so this sets the
+  conversion.
+
+## Requirement traceability in the code## Requirement traceability in the code
 
 Every module tags the SRS requirements it implements inline, so a requirement
 can be traced to code with grep rather than by reading:
@@ -147,6 +191,7 @@ covers them with 49 tests and no app context.
 | FR-PE-001, 002 | Join, request, approve | `ParticipationService.join` / `request_to_join` / `decide_request` |
 | FR-PE-003…009 | Join eligibility | `activity_rules.EligibilityChecker`, applied by `ParticipationService` |
 | FR-PE-006, 010 | Leave, waitlist | `ParticipationService.leave`, `WaitlistService.promote` |
+| FR-PE-011 | Invite by email or shareable link | `InvitationService` in `app/invitations.py`; landing page `main.invite` |
 | FR-AUTH-013 | Filterable university dropdown | `app/universities.py`, `auth.university_options`, `static/js/signup2.js` |
 | FR-AUTH-014 | Email verification before access | Clerk; gated by `VERIFICATION_EXEMPT` in `auth.require_authentication` |
 | FR-AUTH-015 | Password complexity | `auth_password.*`, asserted by `scripts/check_clerk_config.py` |
@@ -156,6 +201,7 @@ covers them with 49 tests and no app context.
 | FR-PROF-009 | Cross-university isolation | `main._university_scoped`, plus RLS policies in migration `4de96d5e2e95` |
 | NFR-REL-004 | Outbox events | `events.EventBus` |
 | NFR-REL-005 | Atomic multi-record changes | `ActivityService.get_visible(lock=True)`, one commit per method |
+| FR-AD-005 | Save activities for later | `SavedActivityService` in `app/saved.py`; listed on `main.index` |
 
 ## Tests
 
@@ -206,6 +252,14 @@ What the files cover:
 | `test_rls_scope.py` | the RLS identity is in force for every transaction of a request |
 | `test_session_contents.py` | everything cached in the Flask session stays JSON-serialisable |
 | `test_db_pool.py` | the pool survives Neon suspending an idle compute |
+| `test_notifications.py` | who hears about what, the emails, @mention matching, the tab and its badge |
+| `test_images.py` | uploads are stored in and served from the database, type-checked by content, and never written to disk |
+| `test_static_assets.py` | every stylesheet has balanced braces and no merge markers |
+| `test_message_edit_delete.py` | FR-MESS-007: editing and deleting your own messages, scrubbing deleted text, other boards catching up |
+| `test_ics.py` | iCalendar output: escaping, line folding, UTC times |
+| `test_calendar.py` | EXT-CAL-001…003: planning events, the feed and its revocation, downloads, clashes |
+| `test_invitations.py` | email invites and shareable links: who can use them, how often, and what joining does |
+| `test_saved_activities.py` | FR-AD-005: saving and unsaving, what the list shows, university scoping |
 
 Two limits worth knowing before relying on the number:
 
@@ -234,10 +288,10 @@ model change then fails on a database that already has the old tables.
 ```
 
 Services record domain events (`JoinRequestDecided`, `WaitlistPromoted`, …)
-in the `outbox_events` table in the same transaction as the change.
-`flask --app app dispatch-events` delivers them to subscribers. Nothing
-subscribes yet, so there is no need to run it; events stay queued for the
-Notification module.
+in the `outbox_events` table in the same transaction as the change. Each
+request delivers the events it published once it has committed (see
+"Notifications and email" below). `flask --app app dispatch-events` retries
+anything that failed.
 
 Always read the generated migration before applying it; autogenerate misses
 CHECK constraint changes and renames (it sees a rename as a drop plus an add,
@@ -247,6 +301,33 @@ which loses data).
 a forgotten `db migrate` is caught by the suite rather than in deployment.
 `render_as_batch` is on, which SQLite needs for anything beyond adding a
 column.
+
+### Deploying
+
+Production applies its own migrations. `vercel.json` makes Vercel's build
+step run `scripts/vercel_build.py`, which runs `db upgrade` after the
+dependencies install and before the deployment takes traffic. A failed
+migration fails the build, and the previous deployment keeps serving.
+
+- **Only production migrates.** Preview builds (every pushed branch) skip
+  it, so an unmerged pull request never changes the production schema.
+- **`DATABASE_URL_UNPOOLED` must be set for Production in Vercel**: the
+  owner role's direct (non-pooler) URL, the same one `migrations/env.py`
+  prefers. Without it the production build fails on purpose rather than
+  deploy code ahead of its schema.
+- **Migrations must work with the code already live.** The old deployment
+  serves until the new one is promoted, so it briefly runs against the new
+  schema. Adding a nullable column or an index is safe; removing or
+  renaming one takes two deploys (stop using it, then drop it).
+- **Rolling back a deployment does not roll back the schema.**
+
+To apply migrations to production by hand, point `DATABASE_URL_UNPOOLED` at it;
+`.env` may name a dev branch:
+
+```bash
+DATABASE_URL_UNPOOLED="$(neon connection-string production --role-name roammate-db_owner)" \
+  .venv/bin/flask --app app db upgrade
+```
 
 The local database is **`instance/roammate.sqlite`** — gitignored, created by
 `db upgrade`.
@@ -327,6 +408,14 @@ the setting unset, and a cross-university `INSERT` is refused by the policy's
 `_university_scoped()` in `main.py` stays. It is the application half; RLS is
 what holds when a query forgets to call it.
 
+### Production Security & Configuration
+
+In production environments (when `FLASK_DEBUG` is disabled), **Roammate** automatically enforces security best practices at the applicaiton level:
+
+* **HTTP to HTTPS Redirection:** Incoming requests over plain `http://` behind a proxy or load balancer receive a permanent `301` redirect to `https://`
+* **HSTS Header:** All responses include the `Strict-Transport-Security` header
+* **Secure Cookies:** Session cookies default to `secure=True` outside of debug and testing modes
+
 ### Branches
 
 The schema is applied to the `production` branch. For ongoing work prefer a
@@ -341,20 +430,119 @@ neon checkout dev --create    # create, pin in .neon, pull its env
 `neon checkout production` switches back. See the `neon-postgres-branches`
 skill in `.claude/skills/`.
 
+## Editing and deleting messages
+
+Authors can edit or delete their own messages while still in the activity
+(FR-MESS-007, `app/messaging.py`):
+
+- **Edits** follow the posting rules (1–500 characters) and show
+  "(edited)". Editing in a new @mention notifies that person; nobody is
+  notified twice.
+- **Deleting** asks for confirmation first, then leaves "Message deleted by
+  author". The text is overwritten, not just hidden, so it can't be read
+  back through the board, the data export or a mention notification's
+  excerpt. The body can't be emptied, because `ck_message_body_length`
+  requires at least one character.
+
+Other open boards catch up within a poll: each poll also returns messages
+edited or deleted since the previous one (`since`, the server's own `now`).
+
+## Notifications and email
+
+`app/notifications.py` subscribes to the outbox and turns events into
+in-app notifications (the bell in the header, `/notifications`) and emails:
+
+| Event | Who hears | Email? |
+|---|---|---|
+| Someone requests to join (FR-PE-002) | the Admin and Editors | yes |
+| A request is approved, denied, or closed/cancelled out (FR-PE-002) | the requester | yes |
+| Promoted off the waitlist (FR-PE-010) | that user | yes |
+| @mentioned on a message board (FR-MESS-008) | that member | no |
+| Someone you follow posts an activity (FR-PROF-006) | their accepted followers | no |
+| Invited to an activity (FR-PE-011) | the invited address, and that account if it exists here | yes |
+
+**Delivery happens at the end of the request** that published the event
+(`EventBus.dispatch_published`, an `after_request` hook), because nothing
+runs alongside the deployment as a worker. It delivers only that request's
+own events: row-level security scopes the request to one university.
+
+**Email is SMTP** (`app/mailer.py`, standard library only), so any provider
+works: Gmail with an app password, or the SMTP endpoint of Resend,
+SendGrid, Mailgun or Postmark.
+
+```bash
+export MAIL_SERVER=smtp.gmail.com MAIL_PORT=587
+export MAIL_USERNAME=you@gmail.com MAIL_PASSWORD=<app password>
+export MAIL_FROM="RoamMate <you@gmail.com>"   # optional; defaults to MAIL_USERNAME
+```
+
+With `MAIL_SERVER` unset (local development, tests) each email is written
+to the log instead, so you can see what would have gone out.
+
+A failed send is logged, not retried, so a broken mail setup never stops
+in-app notifications. Emails go out only for events under an hour old, so
+delivering an old backlog fills the notifications tab without flooding
+inboxes. @mentions match `@First Last`, or `@First` when no other member
+shares that first name.
+
+## Invitations
+
+Admins and Editors invite from the activity page (FR-PE-011,
+`app/invitations.py`):
+
+- **By email**: up to 10 addresses at a time. Each gets a single-use link
+  that only the account with that address can accept, valid for 14 days.
+  Re-inviting an address replaces its earlier invite. Sending is
+  rate-limited, because each address is an email this server sends.
+- **Shareable link**: one live link per activity, reusable for 7 days, with
+  an optional use cap. "New link" and "Turn off" kill the old one.
+
+Accepting **skips approval** and nothing else: the age, gender,
+school-year and university rules still apply, and a full activity puts the
+invitee on the waitlist. Invites never cross universities; another
+university's link looks like a dead one.
+
+Opening a link never uses it. Chat apps fetch links to build previews, so
+only the Join button's POST does. Someone signed out is sent to sign up or
+log in with the invite kept in their session, and `main.index` brings them
+back to it.
+
+Tokens are stored only as hashes (NFR-SECU-007). Each token is an HMAC of
+the invitation id rather than random, so the shareable link can be shown to
+organizers again, and the invite email is built from the outbox without the
+token ever being written there.
+
 ## Known gaps
 
 - The rate limiter in `app/ratelimit.py` is in-process, so each worker keeps
   its own counter; a multi-worker deployment needs Redis behind it.
-- Invitations (FR-PE-011), real-time messaging, message edit/delete and
-  @mentions have tables but no code.
-- Nothing subscribes to the event outbox, so no in-app or email
-  notifications are delivered.
+- New messages reach other participants by polling every few seconds
+  (FR-MESS-009), not over a WebSocket. The design's WebSocket plus Redis
+  pub/sub is the path for scaling out.
+- Invite tokens are derived from `SECRET_KEY`, so rotating it invalidates
+  every outstanding invite and shareable link.
+- Sending email inside the request adds the SMTP round trip to it (about a
+  second for a join request). A worker draining the outbox would remove
+  that.
+- There is no per-user email opt-out yet.
+- `flask dispatch-events` connects as whatever `DATABASE_URL` names. Under
+  the RLS app role with no request identity it sees no rows, so run it with
+  the owner URL.
 - No test exercises a row-level security policy, because the suite runs on
   SQLite. See the limits under "Tests".
 - Message timestamps display in UTC, while activity times are the
   wall-clock time the creator typed.
-- Uploaded images are written into `app/static/resources/` and are not
-  gitignored, so test uploads show up in `git status`.
+- One `CALENDAR_TIMEZONE` for the whole deployment, the same limitation
+  activity times already have.
+- Clash flags only know about RoamMate plans, not the rest of someone's
+  calendar. Reading their real calendar needs Google OAuth, which needs
+  Google's app verification before the public can use it.
+- Uploaded images (profile photos, activity images) are stored in the
+  `images` table rather than on disk (`app/images.py`), because the
+  deployment's filesystem is read-only. They count toward the database's
+  storage (0.5 GB on Neon's free plan); each is capped at 5 MB and
+  re-encoded as WEBP, which strips EXIF including GPS (NFR-SECU-008).
+  Images uploaded before that change keep their original bytes.
 - `roammate.js`, `resources/logo.png`, `logo-full.png` and the default
   profile photo `Defaultpfp.png` are referenced but not in the repo, so those
   requests 404.

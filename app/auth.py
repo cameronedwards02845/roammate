@@ -21,11 +21,13 @@ import flask_login
 from werkzeug.utils import secure_filename
 
 from . import db
+from . import model
 from . import universities
-from .validators import MAX_DESC_LENGTH
+from .activity_rules import SCHOOL_YEARS
 from .ratelimit import rate_limit
+from .images import ImageService
 from .services import AccountDeletionService, AuthService, DataExportService
-from .validators import RegistrationValidator
+from .validators import MAX_DESC_LENGTH, RegistrationValidator, ProfileExtrasValidator, ALLOWED_PREF_GENDERS
 
 bp = Blueprint("auth", __name__, url_prefix="/auth")
 
@@ -45,7 +47,18 @@ PUBLIC_ENDPOINTS = {
     # Clerk first, so this request arrives anonymous. Gating it would bounce
     # that request to the sign-up page and leave our own cookie behind.
     "auth.logout_post",
+    # EXT-CAL-002: calendar apps fetch the feed with no session; the token in
+    # its URL is the credential (scheduling.CalendarFeed.user_for).
+    "main.calendar_feed",
+    # FR-PE-011: an invite link may be opened by someone without an account
+    # yet; main.invite sends them to sign up and back.
+    "main.invite",
 }
+
+# FR-MESS-009: endpoints called by page scripts. Signed out, they get a 401
+# instead of the refresh redirect, so a background poll never uses up the
+# refresh limit (FR-AUTH-008).
+JSON_ENDPOINTS = {"main.poll_messages"}
 
 # Cookie names clerk-js sets on this origin. Newer Clerk instances suffix them
 # per instance (__session_VAihZPV5), so these are prefixes, not exact names.
@@ -71,6 +84,9 @@ VERIFICATION_EXEMPT = PUBLIC_ENDPOINTS | {
 ONBOARDING_EXEMPT = VERIFICATION_EXEMPT | {
     "auth.signup2",
     "auth.signup2_post",
+    # The header shows the photo picked during step 2 before the rest of
+    # registration is done.
+    "main.media",
 }
 
 
@@ -89,6 +105,8 @@ def require_authentication():
     if not user.is_authenticated:
         if endpoint in PUBLIC_ENDPOINTS:
             return None
+        if endpoint in JSON_ENDPOINTS:
+            return jsonify(error="Not signed in."), 401
         # FR-AUTH-008: a signed-in user whose minute-long Clerk token has
         # lapsed looks signed out here. Let clerk-js renew it and come back,
         # rather than dropping them on the sign-up page.
@@ -112,6 +130,23 @@ def require_authentication():
 
     return None
 
+
+def _load_or_init_preference(user):
+    pref = db.session.execute(
+        db.select(model.UserPreference).where(model.UserPreference.user_id == user.id)
+    ).scalar_one_or_none()
+    if pref is None:
+        pref = model.UserPreference(user_id=user.id)
+        db.session.add(pref)
+    return pref
+
+
+def _load_external_links(user):
+    return db.session.execute(
+        db.select(model.ExternalLink)
+        .where(model.ExternalLink.user_id == user.id)
+        .order_by(model.ExternalLink.id.asc())
+    ).scalars().all()
 
 def _clerk_session_may_exist():
     """Whether the browser says it holds a Clerk session.
@@ -165,22 +200,13 @@ def _flash_all(messages):
 
 
 def _save_profile_pic(upload):
-    """Store an upload under a unique name. Returns (filename, errors).
+    """Store an uploaded profile photo. Returns (key, errors).
 
-    The name is randomised rather than taken from the upload so two users
-    cannot overwrite each other's photo.
+    In the database (app/images.py), not on disk: the deployment's
+    filesystem is read-only, which made every upload a 500. Joins the
+    request's transaction, so a refused form leaves nothing behind.
     """
-    _, extension = os.path.splitext(secure_filename(upload.filename))
-    extension = extension.lower()
-    if extension not in ALLOWED_IMAGE_EXTENSIONS:
-        return None, ["Profile pictures must be a PNG, JPG, GIF or WEBP image."]
-
-    filename = f"{uuid.uuid4().hex}{extension}"
-    directory = current_app.config.get("PROFILE_PIC_DIR") or os.path.join(
-        current_app.static_folder, "resources")
-    os.makedirs(directory, exist_ok=True)
-    upload.save(os.path.join(directory, filename))
-    return filename, []
+    return ImageService.store(upload, flask_login.current_user)
 
 
 # --- registration step 1: Clerk (FR-AUTH-001, 002, 003, 015, 016, 018) ------
@@ -253,13 +279,14 @@ def signup2():
 def signup2_post():
     user = flask_login.current_user
 
-    # Validate before writing any upload to disk, so a rejected submission
-    # leaves no orphaned file behind.
+    # The photo joins this request's transaction (app/images.py), so a
+    # rejected submission is rolled back with it and leaves nothing behind.
     upload = request.files.get("profile_pic")
     filename = None
     if upload and upload.filename:
         filename, upload_errors = _save_profile_pic(upload)
         if upload_errors:
+            db.session.rollback()
             _flash_all(upload_errors)
             return redirect(url_for("auth.signup2"))
 
@@ -273,6 +300,7 @@ def signup2_post():
         profile_pic_filename=filename,
     )
     if errors:
+        db.session.rollback()
         _flash_all(errors)
         return redirect(url_for("auth.signup2"))
 
@@ -401,51 +429,116 @@ def export_data():
 @bp.route("/edit-profile", methods=["GET"])
 @flask_login.login_required
 def edit_profile():
+    user = flask_login.current_user
+    pref = _load_or_init_preference(user)
+    db.session.flush()
+    external_links = _load_external_links(user)
+
     return render_template(
         "main/edit_profile.html",
         universities=universities.search(),
         countries=universities.countries(),
         today=date.today().isoformat(),
         max_desc_length=MAX_DESC_LENGTH,
+        pref=pref,
+        external_links=external_links,
+        genders=ALLOWED_PREF_GENDERS,
+        school_years=SCHOOL_YEARS,
     )
 
 
 @bp.route("/edit-profile", methods=["POST"])
 @flask_login.login_required
 def edit_profile_post():
-    """Edit the fields FR-PROF-002 permits.
-
-    Email, university and birthday are deliberately NOT editable here. The SRS
-    Design and Implementation Constraints and FR-PROF-002 both forbid it, and
-    the design doc's ProfileService "rejects edits to email, university and
-    birthday" -- age is derived from birthday (FR-PROF-003), so an editable
-    birthday would let a user move themselves out of the 18+ check they
-    already passed at registration (FR-AUTH-005), and university is the
-    isolation boundary for FR-PROF-009. Any such field arriving in the form is
-    ignored rather than trusted.
+    """Edit permitted profile fields, activity preferences (FR-PROF-007),
+    and external links (FR-PROF-008). Email, university and birthday stay locked.
     """
     user = flask_login.current_user
+    errors = []
 
     description = request.form.get("description")
     if description is not None:
-        errors = RegistrationValidator.check_description(description)
-        if errors:
-            _flash_all(errors)
-            return redirect(url_for("auth.edit_profile"))
-        user.description = description
+        desc_errors = RegistrationValidator.check_description(description)
+        if desc_errors:
+            errors.extend(desc_errors)
+        else:
+            user.description = description
 
     for field in ("gender", "school_year"):
         value = request.form.get(field)
         if value:
             setattr(user, field, value)
 
+    # FR-PROF-007: activity preferences
+    pref = _load_or_init_preference(user)
+    pref_errors, cleaned_pref = ProfileExtrasValidator.validate_preferences(
+        genders_raw=request.form.getlist("pref_genders"),
+        min_age_raw=request.form.get("pref_min_age"),
+        max_age_raw=request.form.get("pref_max_age"),
+        min_year_raw=request.form.get("pref_min_year"),
+        max_year_raw=request.form.get("pref_max_year"),
+        interests_raw=request.form.get("pref_interests"),
+    )
+    if pref_errors:
+        errors.extend(pref_errors)
+    else:
+        for attr, val in cleaned_pref.items():
+            setattr(pref, attr, val)
+
+    # FR-PROF-008: remove selected links and add a new one if submitted
+    remove_ids = {
+        link_id.strip()
+        for link_id in request.form.getlist("remove_link_ids")
+        if link_id and link_id.strip()
+    }
+    new_platform = request.form.get("new_link_platform", "")
+    new_value = request.form.get("new_link_value", "")
+    new_link_row = None
+
+    if (new_platform or "").strip() or (new_value or "").strip():
+        link_errors, cleaned_link = ProfileExtrasValidator.validate_external_link(
+            new_platform, new_value
+        )
+        if link_errors:
+            errors.extend(link_errors)
+        else:
+            new_link_row = model.ExternalLink(
+                user_id=user.id,
+                platform=cleaned_link[0],
+                url_or_handle=cleaned_link[1],
+            )
+
+    # Profile photo replacement (existing behavior)
     upload = request.files.get("profile_pic")
+    old_photo_key = user.profile_photo_key
+    new_photo_key = None
     if upload and upload.filename:
-        filename, errors = _save_profile_pic(upload)
-        if errors:
-            _flash_all(errors)
-            return redirect(url_for("auth.edit_profile"))
-        user.profile_photo_key = filename
+        new_photo_key, upload_errors = _save_profile_pic(upload)
+        if upload_errors:
+            errors.extend(upload_errors)
+        else:
+            user.profile_photo_key = new_photo_key
+
+    if errors:
+        db.session.rollback()
+        _flash_all(errors)
+        return redirect(url_for("auth.edit_profile"))
+
+    if remove_ids:
+        links_to_delete = db.session.execute(
+            db.select(model.ExternalLink).where(
+                model.ExternalLink.user_id == user.id,
+                model.ExternalLink.id.in_(remove_ids),
+            )
+        ).scalars().all()
+        for row in links_to_delete:
+            db.session.delete(row)
+
+    if new_link_row is not None:
+        db.session.add(new_link_row)
+
+    if new_photo_key and old_photo_key and old_photo_key != new_photo_key:
+        ImageService.discard(old_photo_key)
 
     db.session.commit()
     flash("Profile updated.")

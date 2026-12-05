@@ -4,6 +4,7 @@
    (NFR-SECU-004). Actions that remove access ask for confirmation first
    (NFR-REL-002). #}
 {% extends 'base.html' %}
+{% from 'main/_clash_flag.html' import clash_flag %}
 
 {% block head %}
 <title>{{ activity.title }} - RoamMate</title>
@@ -30,7 +31,7 @@
     <div>
       <section class="panel">
         {% if activity.image_key %}
-        <img class="activity-image" src="{{ url_for('static', filename='resources/' ~ activity.image_key) }}" alt="" />
+        <img class="activity-image" src="{{ image_url(activity.image_key) }}" alt="" />
         {% endif %}
         <p>{{ activity.description }}</p>
         <dl class="facts">
@@ -39,7 +40,8 @@
           {% endif %}
           <dt>When</dt>
           <dd>{{ activity.start_at.strftime('%a %b %d %Y, %I:%M %p') }} &ndash;
-            {{ activity.end_at.strftime('%a %b %d, %I:%M %p') }}{{ lock('dates') }}</dd>
+            {{ activity.end_at.strftime('%a %b %d, %I:%M %p') }}{{ lock('dates') }}
+            {% if activity.id in conflicts %}{{ clash_flag(conflicts[activity.id]) }}{% endif %}</dd>
           <dt>Meet at</dt><dd>{{ activity.meeting_point }}{{ lock('meeting_point') }}</dd>
           {% if activity.destinations %}
           <dt>Going to</dt>
@@ -66,39 +68,160 @@
         </dl>
       </section>
 
-      {# FR-MESS-001 to 006: participants only. #}
-      {% if can('view') %}
-      <section class="panel">
-        <h3>Message board</h3>
-        <nav class="topic-tabs" aria-label="Topics">
-          {% for topic in forum_topics %}
-          <a href="{{ url_for('main.activity', activity_id=activity.id, forum_topic=topic.name) }}"
-            class="{{ 'active' if active_topic and topic.id == active_topic.id }}">{{ topic.name }}</a>
-          {% endfor %}
-        </nav>
+      {# EXT-CAL-001, 002: the activity calendar, members only. The panel is
+         main/_calendar_panel.html, which js/calendar.js re-fetches from
+         main.calendar_panel to change month or show a new event without
+         reloading the page. Every control is still a plain link or form, so
+         it all works without script. #}
+      {% if month_view %}
+      <section class="panel" id="calendar"
+        data-panel-url="{{ url_for('main.calendar_panel', activity_id=activity.id) }}"
+        data-add-url="{{ url_for('main.add_calendar_event', activity_id=activity.id) }}"
+        data-can-plan="{{ '1' if can('schedule_event') and not terminal else '' }}">
+        <div id="calendar-panel" aria-live="polite">
+          {% include 'main/_calendar_panel.html' %}
+        </div>
 
-        <ul class="messages">
+        {# One popup, filled from whichever event was hovered or clicked. #}
+        <div class="calendar-popover" id="calendar-popover" role="dialog" aria-modal="false"
+          aria-labelledby="calendar-popover-title" hidden>
+          <p class="calendar-popover-kind" data-field="kind"></p>
+          <h4 id="calendar-popover-title" data-field="title"></h4>
+          <p data-field="when"></p>
+          <p data-field="where"></p>
+          <p class="calendar-popover-notes" data-field="notes"></p>
+          <p class="muted" data-field="by"></p>
+          <form method="post" class="calendar-popover-remove" hidden>
+            <button type="submit" class="button secondary small">Remove event</button>
+          </form>
+        </div>
+
+        {% if can('schedule_event') and not terminal %}
+        {# Opened by clicking a day in the grid. #}
+        <dialog class="calendar-dialog" id="calendar-dialog" aria-labelledby="calendar-dialog-title">
+          <form method="post" action="{{ url_for('main.add_calendar_event', activity_id=activity.id) }}" class="stack">
+            <h3 id="calendar-dialog-title">New planning event</h3>
+            <p class="muted" data-field="day"></p>
+            <input type="hidden" name="start_at" />
+            <input type="hidden" name="end_at" />
+            <div class="field">
+              <label for="dialog-title">Title</label>
+              <input type="text" id="dialog-title" name="title" maxlength="200" required />
+            </div>
+            <div class="dialog-times">
+              <div class="field">
+                <label for="dialog-start">Starts</label>
+                <input type="time" id="dialog-start" value="12:00" required />
+              </div>
+              <div class="field">
+                <label for="dialog-end">Ends</label>
+                <input type="time" id="dialog-end" value="13:00" required />
+              </div>
+            </div>
+            <div class="field">
+              <label for="dialog-location">Location <span class="muted">(optional)</span></label>
+              <input type="text" id="dialog-location" name="location" maxlength="300" />
+            </div>
+            <div class="field">
+              <label for="dialog-notes">Notes <span class="muted">(optional)</span></label>
+              <textarea id="dialog-notes" name="notes" maxlength="500"></textarea>
+            </div>
+            <p class="form-error" data-field="error" role="alert" hidden></p>
+            <div class="dialog-actions">
+              <button type="button" class="button secondary" data-close-dialog>Cancel</button>
+              <button type="submit" class="button">Add to calendar</button>
+            </div>
+          </form>
+        </dialog>
+        {% endif %}
+      </section>
+      {% endif %}
+
+      {# FR-MESS-001 to 006: participants only. js/messages.js builds the same
+         markup for messages that arrive or change while the page is open. #}
+      {% if can('view') %}
+      <section class="panel board">
+        <div class="board-head">
+          <h3>Message board</h3>
+          <nav class="topic-tabs" aria-label="Topics">
+            {% for topic in forum_topics %}
+            {# js/messages.js switches topic in place from data-poll-url. #}
+            <a href="{{ url_for('main.activity', activity_id=activity.id, forum_topic=topic.name) }}"
+              data-topic="{{ topic.name }}"
+              data-poll-url="{{ url_for('main.poll_messages', activity_id=activity.id, topic_id=topic.id) }}"
+              class="{{ 'active' if active_topic and topic.id == active_topic.id }}"
+              {% if active_topic and topic.id == active_topic.id %}aria-current="page"{% endif %}>{{ topic.name }}</a>
+            {% endfor %}
+          </nav>
+        </div>
+
+        <ul class="messages" id="messages"
+          {% if active_topic %}
+          data-poll-url="{{ url_for('main.poll_messages', activity_id=activity.id, topic_id=active_topic.id) }}"
+          data-last-id="{{ active_forum_messages[-1].id if active_forum_messages else 0 }}"
+          data-poll-since="{{ poll_since }}"
+          {% endif %}>
           {% for message in active_forum_messages %}
-          <li>
-            <div class="meta">{{ message.author_name }} &middot; {{ message.created_at.strftime('%b %d, %I:%M %p') }}</div>
-            <div>{{ message.body }}</div>
+          {% set mine = message.author_id == current_user.id %}
+          <li class="message {{ 'mine' if mine }} {{ 'editing' if editing_id == message.id and mine and not message.is_deleted }}"
+            data-id="{{ message.id }}" id="m-{{ message.id }}">
+            <div class="message-head">
+              <span class="author">{{ message.author_name }}</span>
+              <time class="time">{{ message.created_at.strftime('%b %d, %I:%M %p') }}</time>
+              {% if message.edited_at and not message.is_deleted %}<span class="edited">edited</span>{% endif %}
+              {% if mine and not message.is_deleted and editing_id != message.id %}
+              <div class="message-actions"
+                data-edit-url="{{ url_for('main.edit_message', activity_id=activity.id, message_id=message.id) }}"
+                data-delete-url="{{ url_for('main.delete_message', activity_id=activity.id, message_id=message.id) }}">
+                <a href="{{ url_for('main.activity', activity_id=activity.id, forum_topic=active_topic.name, edit=message.id, _anchor='m-' ~ message.id) }}" data-edit>Edit</a>
+                <form class="inline-form" method="post" action="{{ url_for('main.delete_message', activity_id=activity.id, message_id=message.id) }}">
+                  <button type="submit" class="link-button" data-delete>Delete</button>
+                </form>
+              </div>
+              {% endif %}
+            </div>
+            {% if message.is_deleted %}
+            <div class="body deleted">{{ message.body }}</div>
+            {% elif editing_id == message.id and mine %}
+            {# Without script, Edit lands here: the same editor, as a form. #}
+            <form class="message-editor" method="post" action="{{ url_for('main.edit_message', activity_id=activity.id, message_id=message.id) }}">
+              <textarea name="message-content" maxlength="500" required rows="2" aria-label="Edit message">{{ message.body }}</textarea>
+              <div class="editor-footer">
+                <a class="button secondary small" href="{{ url_for('main.activity', activity_id=activity.id, forum_topic=active_topic.name, _anchor='m-' ~ message.id) }}">Cancel</a>
+                <button type="submit" class="button small">Save</button>
+              </div>
+            </form>
+            {% else %}
+            <div class="body">{{ highlight_mentions(message.body, board_names, current_user.name) }}</div>
+            {% endif %}
           </li>
           {% else %}
-          <li class="muted">No messages yet. Say hello!</li>
+          <li class="muted board-empty" data-empty>No messages yet. Say hello!</li>
           {% endfor %}
         </ul>
 
-        <form class="stack" method="post" action="{{ url_for('main.new_message', activity_id=activity.id) }}">
+        <form class="composer" method="post" action="{{ url_for('main.new_message', activity_id=activity.id) }}" id="message-form">
           <input type="hidden" name="forum_topic" value="{{ active_topic.name if active_topic else 'Main' }}" />
-          <div class="field">
-            <label for="message-content">Message</label>
-            <textarea id="message-content" name="message-content" maxlength="500" required></textarea>
+          <div class="mention-field">
+            <label for="message-content" class="visually-hidden">Message</label>
+            <textarea id="message-content" name="message-content" maxlength="500" required rows="2"
+              placeholder="Write a message… type @ to mention someone"
+              aria-autocomplete="list" aria-controls="mention-list" aria-expanded="false"></textarea>
+            {# FR-MESS-008: filled and shown by js/mentions.js while an @name is
+               being typed. #}
+            <ul class="mention-list" id="mention-list" role="listbox" aria-label="Mention someone" hidden></ul>
           </div>
-          <div class="field">
-            <label for="new_forum_topic">Or start a new topic <span class="muted">(optional)</span></label>
-            <input type="text" id="new_forum_topic" name="new_forum_topic" maxlength="80" />
+          <p class="form-error" id="message-error" role="alert" hidden></p>
+          <div class="composer-footer">
+            <details class="new-topic">
+              <summary>New topic</summary>
+              <label for="new_forum_topic" class="visually-hidden">New topic name</label>
+              <input type="text" id="new_forum_topic" name="new_forum_topic" maxlength="80"
+                placeholder="Topic name, e.g. Food" />
+            </details>
+            <span class="composer-hint muted">⌘↵ to post</span>
+            <button type="submit" class="button">Post</button>
           </div>
-          <button type="submit" class="button">Post</button>
         </form>
       </section>
       {% endif %}
@@ -155,6 +278,18 @@
 
         {% else %}
         <p class="muted">This activity is not taking new members.</p>
+        {% endif %}
+
+        {# FR-AD-005: not offered to members, who have it under "Your
+        activities" already. #}
+        {% if not role and is_saved %}
+        <form method="post" action="{{ url_for('main.unsave_activity', activity_id=activity.id) }}">
+          <button type="submit" class="button secondary">Unsave</button>
+        </form>
+        {% elif not role and not terminal %}
+        <form method="post" action="{{ url_for('main.save_activity', activity_id=activity.id) }}">
+          <button type="submit" class="button secondary">Save for later</button>
+        </form>
         {% endif %}
       </section>
 
@@ -218,6 +353,87 @@
         </ul>
       </section>
 
+      {# FR-PE-011 invitations: Admin and Editors, while the activity is
+         live. Joining through an invite skips approval, nothing else. #}
+      {% if can_invite %}
+      <section class="panel stack" id="invite">
+        <h3>Invite people</h3>
+
+        {# FR-PE-011 by account: a search dialog (js/invite_people.js), so it
+           shows once the script has started; email still works without it. #}
+        <div class="field" data-invite-people hidden>
+          <label>On RoamMate</label>
+          <button type="button" class="button secondary small" data-open-invite-people>Find people</button>
+        </div>
+
+        <form method="post" action="{{ url_for('main.send_invites', activity_id=activity.id) }}" class="stack">
+          <div class="field">
+            <label for="invite-emails">By email</label>
+            <textarea id="invite-emails" name="emails" rows="2" placeholder="name@case.edu, another@case.edu" required></textarea>
+          </div>
+          <button type="submit" class="button secondary small">Send invites</button>
+        </form>
+
+        {% if pending_invites %}
+        <ul class="request-list">
+          {% for invitation in pending_invites %}
+          <li>
+            <span class="name">{{ invitation.invitee.name if invitation.invitee else invitation.email }} <span class="muted">&middot; invited {{ invitation.created_at.strftime('%b %d') }}</span></span>
+            <form class="inline-form" method="post"
+              action="{{ url_for('main.revoke_invite', activity_id=activity.id, invitation_id=invitation.id) }}">
+              <button type="submit" class="button secondary small">Cancel</button>
+            </form>
+          </li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+
+        <div class="field">
+          <label for="invite-link">Shareable link</label>
+          {% if invite_link %}
+          <input type="text" id="invite-link" readonly value="{{ invite_link_url }}" onclick="this.select()" />
+          <p class="muted">
+            Used {{ invite_link.use_count }}{% if invite_link.max_uses %} of {{ invite_link.max_uses }}{% endif %}
+            time{{ 's' if (invite_link.max_uses or invite_link.use_count) != 1 }}
+            &middot; works until {{ invite_link.expires_at.strftime('%b %d') }}
+          </p>
+          <form method="post" action="{{ url_for('main.invite_link', activity_id=activity.id) }}" class="invite-actions">
+            <button type="submit" name="action" value="create" class="button secondary small"
+              onclick="return confirm('Make a new link? The current one stops working.');">New link</button>
+            <button type="submit" name="action" value="disable" class="button secondary small">Turn off</button>
+          </form>
+          {% else %}
+          <form method="post" action="{{ url_for('main.invite_link', activity_id=activity.id) }}" class="invite-actions">
+            <input type="hidden" name="action" value="create" />
+            <input type="number" name="max_uses" min="1" max="500" placeholder="No use limit" aria-label="Use limit (optional)" class="small-number" />
+            <button type="submit" class="button secondary small">Create link</button>
+          </form>
+          <p class="muted">Anyone at your university with the link can join for 7 days, skipping approval.</p>
+          {% endif %}
+        </div>
+
+        <dialog class="calendar-dialog invite-dialog" id="invite-people-dialog"
+          aria-labelledby="invite-people-title"
+          data-search-url="{{ url_for('main.search_people', activity_id=activity.id) }}"
+          data-invite-url="{{ url_for('main.invite_account', activity_id=activity.id) }}">
+          <div class="stack">
+            <h3 id="invite-people-title">Invite people</h3>
+            <div class="field">
+              <label for="invite-people-search">Search by name</label>
+              <input type="search" id="invite-people-search" autocomplete="off"
+                placeholder="Start typing a name…" />
+            </div>
+            <p class="muted" data-invite-people-status role="status" aria-live="polite">
+              People at your university appear here.</p>
+            <ul class="request-list invite-people-results" data-invite-people-results></ul>
+            <div class="dialog-actions">
+              <button type="button" class="button secondary" data-close-dialog>Done</button>
+            </div>
+          </div>
+        </dialog>
+      </section>
+      {% endif %}
+
       {# FR-ACE-009 status, FR-ACE-008 finalization: Admin and Editors. #}
       {% if (status_targets or (can('finalize_field') and finalizable)) and not terminal %}
       <section class="panel stack">
@@ -256,4 +472,25 @@
     </div>
   </div>
 </div>
+{% endblock %}
+
+{% block scripts %}
+{% if can('view') and active_topic %}
+<script src="{{ url_for('static', filename='js/messages.js') }}"></script>
+{% endif %}
+{% if month_view %}
+<script src="{{ url_for('static', filename='js/calendar.js') }}"></script>
+{% endif %}
+{% if can_invite %}
+<script src="{{ url_for('static', filename='js/invite_people.js') }}"></script>
+{% endif %}
+{% if can('view') %}
+{# JSON in a non-executable block, read with JSON.parse: names are user text
+   and are never interpolated into script. #}
+<script type="application/json" id="mention-members">{{ mention_names | tojson }}</script>
+{# Everyone on the board, and the viewer, for highlighting @mentions in
+   messages that arrive while the page is open (js/messages.js). #}
+<script type="application/json" id="board-members">{{ {"names": board_names, "me": current_user.name} | tojson }}</script>
+<script src="{{ url_for('static', filename='js/mentions.js') }}"></script>
+{% endif %}
 {% endblock %}

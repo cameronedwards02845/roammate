@@ -1,0 +1,6 @@
+{# FR-AD-006: the end of a paged card grid. js/infinite_scroll.js fetches
+   next_url when this scrolls into view; without script it is a plain link to
+   the next page. Expects next_url (None on the last page). #}
+{% if next_url %}
+<p class="load-more"><a class="button secondary" href="{{ next_url }}" data-load-more>Load more</a></p>
+{% endif %}

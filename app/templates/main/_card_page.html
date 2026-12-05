@@ -1,0 +1,5 @@
+{# FR-AD-006: one page of cards, without the page around it, for
+   js/infinite_scroll.js to append. Expects activities, conflicts. #}
+{% for activity in activities %}
+{% include 'main/_activity_card.html' %}
+{% endfor %}

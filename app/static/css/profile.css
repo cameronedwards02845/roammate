@@ -87,8 +87,39 @@
 
   .profile-actions {
     display: flex;
-    justify-content: center;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.4rem;
     margin: 1rem 0;
+  }
+
+  .profile-actions p {
+    margin: 0;
+  }
+
+  /* FR-PROF-005: pending follow requests, on the owner's own profile. */
+  .follow-requests ul {
+    list-style: none;
+    padding: 0;
+    margin: 0 0 1rem;
+  }
+
+  .follow-requests li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.75rem;
+    padding: 0.6rem 0;
+    border-bottom: 1px solid #e5e5e5;
+  }
+
+  .follow-requests li > a {
+    font-weight: 600;
+    margin-right: auto;
+  }
+
+  .follow-requests .follow-btn {
+    padding: 0.3rem 1rem;
   }
 
   .follow-btn {
@@ -98,7 +129,7 @@
     color: #fff;
     background: var(--brand, #0f3d3e);
     border: 2px solid var(--brand, #0f3d3e);
-    border-radius: 999px;
+    border-radius: var(--standard-border-radius);
     cursor: pointer;
     transition: background 0.2s, color 0.2s;
   }
@@ -298,7 +329,7 @@
     text-decoration: none;
     color: var(--brand, #0f3d3e);
     border: 2px solid var(--brand, #0f3d3e);
-    border-radius: 999px;
+    border-radius: var(--standard-border-radius);
   }
   
   .profile-container > p:last-child a:hover {
@@ -417,4 +448,24 @@
     padding: 1.25rem;
     text-align: center;
     color: var(--muted, #5b6b6b);
+  }
+
+  .edit-profile {
+    margin: 1.5rem 0 0;
+    text-align: center;
+  }
+
+  .edit-profile a {
+    display: inline-block;
+    padding: 0.5rem 1.25rem;
+    font-weight: 600;
+    text-decoration: none;
+    color: var(--brand, #0f3d3e);
+    border: 2px solid var(--brand, #0f3d3e);
+    border-radius: var(--standard-border-radius);
+  }
+
+  .edit-profile a:hover {
+    color: #fff;
+    background: var(--brand, #0f3d3e);
   }

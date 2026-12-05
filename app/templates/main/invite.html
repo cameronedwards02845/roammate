@@ -1,0 +1,59 @@
+{# FR-PE-011 invite landing page. Only the Join button's POST uses the
+   invite; opening this page never does, so chat-app link previews are safe.
+   Expects: token, error (None when usable), invitation, activity, already_in. #}
+{% extends 'base.html' %}
+
+{% block head %}
+<title>{{ activity.title ~ ' - ' if activity else '' }}Invite - RoamMate</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='css/activity.css') }}" />
+{% endblock %}
+
+{% block content %}
+<div class="page narrow">
+  {% include 'main/_flashes.html' %}
+
+  {% if error %}
+  <section class="panel stack">
+    <h3>This invite can't be used</h3>
+    <p>{{ error }}</p>
+    <p><a class="button secondary" href="{{ url_for('main.browse_activities') }}">Browse activities</a></p>
+  </section>
+
+  {% else %}
+  <section class="panel stack invite-card">
+    <p class="muted">{{ invitation.inviter.name if invitation.inviter else 'An organizer' }} invited you to</p>
+    <h2>{{ activity.title }}</h2>
+    <dl class="facts">
+      <dt>When</dt>
+      <dd>{{ activity.start_at.strftime('%a %b %d %Y, %I:%M %p') }} &ndash; {{ activity.end_at.strftime('%a %b %d, %I:%M %p') }}</dd>
+      <dt>Meet at</dt><dd>{{ activity.meeting_point }}</dd>
+      {% if activity.destinations %}
+      <dt>Going to</dt><dd>{{ activity.destinations | map(attribute='text') | join(' → ') }}</dd>
+      {% endif %}
+      <dt>Spots</dt><dd>{{ activity.attendee_count }} of {{ activity.max_attendees }} taken</dd>
+    </dl>
+    <p>{{ activity.description }}</p>
+
+    {% if already_in %}
+    <p>You're already in this activity.</p>
+    <p><a class="button" href="{{ url_for('main.activity', activity_id=activity.id) }}">Go to the activity</a></p>
+    {% else %}
+    <div class="invite-actions">
+      <form class="inline-form" method="post" action="{{ url_for('main.accept_invite', token=token) }}">
+        <button type="submit" class="button">{{ 'Join the waitlist' if activity.seats_left <= 0 else 'Join activity' }}</button>
+      </form>
+      {# A shareable link is for anyone; only a personal invite is declined. #}
+      {% if invitation.kind != 'LINK' %}
+      <form class="inline-form" method="post" action="{{ url_for('main.decline_invite', token=token) }}">
+        <button type="submit" class="button secondary">Decline</button>
+      </form>
+      {% endif %}
+    </div>
+    {% if activity.seats_left <= 0 %}
+    <p class="muted">It's full right now. You'll be moved in automatically when a spot opens.</p>
+    {% endif %}
+    {% endif %}
+  </section>
+  {% endif %}
+</div>
+{% endblock %}

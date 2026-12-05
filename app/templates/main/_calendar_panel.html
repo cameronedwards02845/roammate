@@ -1,0 +1,124 @@
+{# EXT-CAL-001: the inside of the activity calendar panel. Rendered into
+   activity.html, and on its own by main.calendar_panel so js/calendar.js can
+   switch month or show a new event without reloading the page.
+
+   Expects: activity, month_view, new_event, can, terminal.
+
+   Each event is a button carrying its details in data-* attributes, which
+   the popup in activity.html shows with textContent -- never as markup. #}
+{% set can_plan = can('schedule_event') and not terminal %}
+
+{% from 'main/_when.html' import when %}
+
+{# The second week's Sunday always falls inside the month shown. #}
+<div class="calendar-head" data-current-month="{{ month_view.weeks[1][0].date.strftime('%Y-%m') }}">
+  <h3>Calendar</h3>
+  <nav class="calendar-nav" aria-label="Month">
+    <a class="button secondary small" data-month="{{ month_view.previous }}"
+      href="{{ url_for('main.activity', activity_id=activity.id, month=month_view.previous, _anchor='calendar') }}" aria-label="Previous month">&larr;</a>
+    <span class="calendar-month">{{ month_view.label }}</span>
+    <a class="button secondary small" data-month="{{ month_view.next }}"
+      href="{{ url_for('main.activity', activity_id=activity.id, month=month_view.next, _anchor='calendar') }}" aria-label="Next month">&rarr;</a>
+  </nav>
+</div>
+
+{# Shown by js/calendar.js: without script, clicking a day does nothing. #}
+{% if can_plan %}<p class="muted calendar-hint" hidden>Click a day to add a planning event.</p>{% endif %}
+
+<table class="calendar-grid {{ 'plannable' if can_plan }}">
+  <thead>
+    <tr>{% for name in ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] %}<th scope="col">{{ name }}</th>{% endfor %}</tr>
+  </thead>
+  <tbody>
+    {% for week in month_view.weeks %}
+    <tr>
+      {% for day in week %}
+      {# A past day takes no new events (CalendarService refuses them), so
+         js/calendar.js does not offer it. #}
+      <td class="{{ 'outside' if not day.in_month }} {{ 'today' if day.today }} {{ 'past' if day.past }}"
+        data-date="{{ day.date.isoformat() }}" data-label="{{ day.date.strftime('%A, %B %d') }}">
+        <span class="day-number">{{ day.date.day }}</span>
+        {% for item in day.items %}
+        <button type="button" class="calendar-item {{ item.kind }}"
+          data-kind="{{ 'Activity' if item.kind == 'main' else 'Planning event' }}"
+          data-title="{{ item.title }}"
+          data-when="{{ when(item.start, item.end) }}"
+          {% if item.event %}
+          data-where="{{ item.event.location or '' }}"
+          data-notes="{{ item.event.notes or '' }}"
+          data-by="{{ 'Added by ' ~ item.event.creator.name if item.event.creator else '' }}"
+          {% if can_plan %}data-remove-url="{{ url_for('main.delete_calendar_event', activity_id=activity.id, event_id=item.event.id) }}"{% endif %}
+          {% else %}
+          data-where="{{ activity.meeting_point }}"
+          data-notes="{{ activity.description | truncate(160) }}"
+          {% endif %}
+          aria-label="{{ item.title }}, {{ when(item.start, item.end) }}">
+          {% if item.start.date() == day.date %}{{ item.start.strftime('%I:%M%p').lstrip('0') | lower }} {% endif %}{{ item.title }}
+        </button>
+        {% endfor %}
+      </td>
+      {% endfor %}
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+<p class="calendar-legend muted">
+  <span class="calendar-item main">Activity</span>
+  <span class="calendar-item event">Planning</span>
+</p>
+
+{% if activity.calendar_events %}
+<h4>Planning events</h4>
+<ul class="event-list">
+  {% for event in activity.calendar_events %}
+  <li>
+    <div>
+      <strong>{{ event.title }}</strong>
+      <div class="muted">{{ when(event.start_at, event.end_at) }}{% if event.location %} &middot; {{ event.location }}{% endif %}</div>
+      {% if event.notes %}<div>{{ event.notes }}</div>{% endif %}
+    </div>
+    {% if can_plan %}
+    <form class="inline-form" method="post" data-remove
+      action="{{ url_for('main.delete_calendar_event', activity_id=activity.id, event_id=event.id) }}">
+      <button type="submit" class="button secondary small">Remove</button>
+    </form>
+    {% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}
+
+{% if can_plan %}
+<details class="calendar-tool" {% if new_event and (new_event.start or new_event.title) %}open{% endif %}>
+  <summary>Add a planning event</summary>
+  <form class="form-grid" method="post" action="{{ url_for('main.add_calendar_event', activity_id=activity.id) }}">
+    <div class="field wide">
+      <label for="event-title">Title</label>
+      <input type="text" id="event-title" name="title" maxlength="200" required value="{{ new_event.title if new_event }}" />
+    </div>
+    <div class="field">
+      <label for="event-start">Starts</label>
+      <input type="datetime-local" id="event-start" name="start_at" required value="{{ new_event.start if new_event }}" />
+    </div>
+    <div class="field">
+      <label for="event-end">Ends</label>
+      <input type="datetime-local" id="event-end" name="end_at" required value="{{ new_event.end if new_event }}" />
+    </div>
+    <div class="field wide">
+      <label for="event-location">Location <span class="muted">(optional)</span></label>
+      <input type="text" id="event-location" name="location" maxlength="300" value="{{ new_event.location if new_event }}" />
+    </div>
+    <div class="field wide">
+      <label for="event-notes">Notes <span class="muted">(optional)</span></label>
+      <textarea id="event-notes" name="notes" maxlength="500">{{ new_event.notes if new_event }}</textarea>
+    </div>
+    <div class="wide"><button type="submit" class="button">Add to calendar</button></div>
+  </form>
+</details>
+{% endif %}
+
+<p class="muted calendar-footer">
+  <a href="{{ url_for('main.activity_ics', activity_id=activity.id) }}">Add to my calendar (.ics)</a>
+  &middot;
+  <a href="{{ url_for('main.calendar_settings') }}">Subscribe to all my activities</a>
+</p>

@@ -2,7 +2,7 @@ import os
 import uuid
 from datetime import timedelta
 
-from flask import Flask, request
+from flask import Flask, request, redirect
 from flask_migrate import Migrate
 from flask_sqlalchemy import SQLAlchemy
 import flask_login
@@ -42,10 +42,6 @@ def create_app(test_config=None):
         ),
         # Profile photos are the only upload; cap the request body accordingly.
         MAX_CONTENT_LENGTH=5 * 1024 * 1024,
-        # Where uploaded profile photos land. Overridden in tests so they do
-        # not write into the served static folder.
-        PROFILE_PIC_DIR=None,
-
         # Clerk owns credentials, sessions, email verification, Google OAuth
         # and sign-in rate limiting. See providers.CLERK_REQUIRED_SETTINGS for
         # the dashboard values the requirements depend on.
@@ -56,6 +52,21 @@ def create_app(test_config=None):
             if party.strip()
         ],
 
+        # Application email (app/mailer.py). With MAIL_SERVER unset, emails
+        # are written to the log instead of sent.
+        MAIL_SERVER=os.environ.get("MAIL_SERVER"),
+        MAIL_PORT=int(os.environ.get("MAIL_PORT") or 587),
+        MAIL_USERNAME=os.environ.get("MAIL_USERNAME"),
+        MAIL_PASSWORD=os.environ.get("MAIL_PASSWORD"),
+        MAIL_FROM=os.environ.get("MAIL_FROM"),
+        MAIL_USE_TLS=os.environ.get("MAIL_USE_TLS", "1") != "0",
+      
+        # EXT-CAL-002: activity times are wall-clock times with no zone, and
+        # the calendar feed sends UTC, so this is the zone they are converted
+        # from. One zone for the whole deployment; see the GAP in
+        # app/scheduling.py.
+        CALENDAR_TIMEZONE=os.environ.get("CALENDAR_TIMEZONE", "America/New_York"),
+
         # Our own cookie carries no credentials -- only the cached `sid`/`uni`
         # context from the Clerk session. FR-AUTH-008's 30 days is a Clerk
         # session setting; this keeps our cache from outliving it.
@@ -65,7 +76,11 @@ def create_app(test_config=None):
 
         # Set COOKIE_SECURE=1 in any deployment served over HTTPS. Off by
         # default so cookies are not silently dropped on a plain-http dev server.
-        SESSION_COOKIE_SECURE=os.environ.get("COOKIE_SECURE") == "1",
+        SESSION_COOKIE_SECURE=(
+            os.environ.get("COOKIE_SECURE") == "1"
+            if os.environ.get("COOKIE_SECURE") is not None
+            else not (os.environ.get("FLASK_DEBUG") == "1" or test_config is not None)
+        ),
     )
     if test_config:
         app.config.update(test_config)
@@ -87,8 +102,13 @@ def create_app(test_config=None):
         options.setdefault("pool_pre_ping", True)
         options.setdefault("pool_recycle", 240)
         app.config["SQLALCHEMY_ENGINE_OPTIONS"] = options
-
-    os.makedirs(app.instance_path, exist_ok=True)
+        
+    try:
+        os.makedirs(app.instance_path, exist_ok=True)
+    except OSError:
+        # Read-only filesystem (e.g. Vercel). The instance folder is only
+        # needed for the local SQLite fallback, so it's safe to skip.
+        pass
 
     db.init_app(app)
     migrate.init_app(app, db)
@@ -97,10 +117,12 @@ def create_app(test_config=None):
     login_manager.login_view = "auth.signup"
 
     from . import model  # noqa: F401  (registers the mappings before create_all)
-    from . import auth, main, providers
+    from . import auth, main, notifications, providers
+    from .events import EventBus
     from .services import AuthService
 
     providers.register_provider(app)
+    notifications.register()
 
     # Identity comes from Clerk's session cookie on every request rather than
     # from a login cookie of our own, so this is a request loader, not a
@@ -122,8 +144,54 @@ def create_app(test_config=None):
             "clerk_problem": message,
         }
 
+    from .images import image_url
+    # Templates turn an image key into a URL the same way wherever it is
+    # stored: app/static/resources/ for the defaults, the database for uploads.
+    app.jinja_env.globals["image_url"] = image_url
+
+    from .notifications import highlight_mentions
+    # FR-MESS-008: message bodies with their @mentions marked, escaped.
+    app.jinja_env.globals["highlight_mentions"] = highlight_mentions
+
+    @app.context_processor
+    def notification_context():
+        """The header's unread badge, on every signed-in page."""
+        user = flask_login.current_user
+        if not user.is_authenticated:
+            return {}
+        return {"unread_notifications": notifications.NotificationService.unread_count(user)}
+
+    @app.after_request
+    def deliver_events(response):
+        """NFR-REL-004: deliver what this request published, now that it has
+        committed. No worker runs alongside the deployment, so this is what
+        makes a join request reach the organizers straight away. A delivery
+        failure never changes the response: the event stays in the outbox
+        for `flask dispatch-events` to retry."""
+        try:
+            EventBus.dispatch_published()
+        except Exception:
+            app.logger.exception("Event delivery failed")
+            db.session.rollback()
+        return response
+
     app.register_blueprint(auth.bp)
     app.register_blueprint(main.bp)
+
+    @app.before_request
+    def enforce_https():
+        # Redirect HTTP to HTTPS
+        if not app.debug and not app.config.get("TESTING"):
+            if request.headers.get("X-Forwarded-Proto", "http") == "http":
+                url = request.url.replace("http://", "https://", 1)
+                return redirect(url, code=301)
+
+    @app.after_request
+    def add_security_headers(response):
+        # Send HSTS header on all production responses
+        if not app.debug and not app.config.get("TESTING"):
+            response.headers["Strict-Transport-Security"] = "max-age=6307200; includeSubDomains; preload"
+        return response
 
     # FR-AUTH-010 / 014 / 001: route protection, verification gating and
     # unfinished-signup redirection are the default for every route.

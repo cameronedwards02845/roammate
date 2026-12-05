@@ -16,7 +16,7 @@
                 {# FR-AUTH-012: the profile picture is changeable at any time. #}
                 {% if current_user.profile_photo and current_user.profile_photo != 'None' and current_user.profile_photo.strip() != '' %}
                     <img class="profile-photo"
-                        src="{{ url_for('static', filename='resources/' ~ current_user.profile_photo) }}"
+                        src="{{ image_url(current_user.profile_photo) }}"
                         alt="Current profile picture"
                         onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';" />
                     <div class="profile-photo profile-avatar-placeholder" style="display: none;">
@@ -38,10 +38,12 @@
                     <span class="file-clear" style="display:none;">×</span>
                 </label>
                 <input type="file" id="profile_pic" name="profile_pic" accept="image/*">
+                
+                <input class="submit-button" type="submit" value="Save" />
 
                 <label for="gender">Gender</label>
                 <select id="gender" name="gender">
-                    {% for option in ['Woman', 'Man', 'Non-binary', 'Prefer not to say'] %}
+                    {% for option in ['Woman', 'Man', 'Non-binary', 'Other', 'Prefer not to say'] %}
                     <option value="{{ option }}" {% if current_user.gender == option %}selected{% endif %}>
                         {{ option }}</option>
                     {% endfor %}
@@ -74,6 +76,75 @@
                 <textarea id="description" name="description"
                     maxlength="{{ max_desc_length }}">{{ current_user.description }}</textarea>
                 <small><span id="desc-count">0</span>/{{ max_desc_length }}</small>
+            
+                {# FR-PROF-007: Activity preferences #}
+                <h3>Activity preferences</h3>
+
+                <label>Preferred genders</label>
+                {% set selected_genders = (pref.preferred_genders or '').split(',') if pref and pref.preferred_genders else [] %}
+                {% for option in genders or ['Woman', 'Man', 'Non-binary', 'Other' 'Prefer not to say'] %}
+                <label>
+                    <input type="checkbox" name="pref_genders" value="{{ option }}"
+                        {% if option in selected_genders %}checked{% endif %}>
+                    {{ option }}
+                </label>
+                {% endfor %}
+
+                <label for="pref_min_age">Preferred min age</label>
+                <input type="number" id="pref_min_age" name="pref_min_age" min="18"
+                    value="{{ pref.min_age if pref and pref.min_age is not none else '' }}">
+
+                <label for="pref_max_age">Preferred max age</label>
+                <input type="number" id="pref_max_age" name="pref_max_age" min="18"
+                    value="{{ pref.max_age if pref and pref.max_age is not none else '' }}">
+
+                <label for="pref_min_year">Preferred min school year</label>
+                <select id="pref_min_year" name="pref_min_year">
+                    <option value="">Any</option>
+                    {% for option in school_years or ['First year', 'Sophomore', 'Junior', 'Senior', 'Graduate'] %}
+                    <option value="{{ option }}" {% if pref and pref.min_year == option %}selected{% endif %}>
+                        {{ option }}</option>
+                    {% endfor %}
+                </select>
+
+                <label for="pref_max_year">Preferred max school year</label>
+                <select id="pref_max_year" name="pref_max_year">
+                    <option value="">Any</option>
+                    {% for option in school_years or ['First year', 'Sophomore', 'Junior', 'Senior', 'Graduate'] %}
+                    <option value="{{ option }}" {% if pref and pref.max_year == option %}selected{% endif %}>
+                        {{ option }}</option>
+                    {% endfor %}
+                </select>
+
+                <label for="pref_interests">Interests (comma-separated)</label>
+                <input type="text" id="pref_interests" name="pref_interests"
+                    value="{{ pref.interests if pref and pref.interests else '' }}">
+
+                {# FR-PROF-008: External links #}
+                <h3>External links</h3>
+                {% if external_links %}
+                <ul>
+                    {% for link in external_links %}
+                    <li>
+                        <label>
+                            <input type="checkbox" name="remove_link_ids" value="{{ link.id }}">
+                            Remove
+                        </label>
+                        <strong>{{ link.platform }}:</strong> {{ link.url_or_handle }}
+                    </li>
+                    {% endfor %}
+                </ul>
+                {% endif %}
+
+                <label for="new_link_platform">Platform</label>
+                <input type="text" id="new_link_platform" name="new_link_platform"
+                    placeholder="e.g. GitHub, Instagram, Twitter (X)">
+
+                <label for="new_link_value">URL or handle</label>
+                <input type="text" id="new_link_value" name="new_link_value"
+                    placeholder="https://... or @handle">
+
+                <input class="submit-button" type="submit" value="Save" />
             </div>
 
             <div class="flash-messages">
@@ -81,23 +152,32 @@
                 <p class="flash-message">{{ message }}</p>
                 {% endfor %}
             </div>
-
-            <input class="submit-button" type="submit" value="Save" />
         </form>
 
         <hr />
 
-        {# FR-AUTH-017 #}
-        <h3>Your data</h3>
-        <p><a href="{{ url_for('auth.export_data') }}">Download my data (JSON)</a></p>
-        <p><a href="{{ url_for('auth.password_change') }}">Change password</a></p>
+        {# Account settings, folded away by default so the profile fields are
+           what the page is about. A native <details>, so it opens with the
+           keyboard and without script. #}
+        <details class="account-settings">
+            <summary>Account settings</summary>
 
-        <h3>Delete account</h3>
-        <form action="{{ url_for('auth.delete_account') }}" method="post">
-            <label for="confirm">Type DELETE to confirm</label>
-            <input type="text" id="confirm" name="confirm" autocomplete="off" required />
-            <button type="submit" class="danger">Delete my account</button>
-        </form>
+            {# FR-AUTH-017 #}
+            <h3>Your data</h3>
+            <p><a href="{{ url_for('auth.export_data') }}">Download my data (JSON)</a></p>
+            <p><a href="{{ url_for('auth.password_change') }}">Change password</a></p>
+
+            {# EXT-CAL-002 #}
+            <h3>Calendar</h3>
+            <p><a href="{{ url_for('main.calendar_settings') }}">Add your activities to Google, Apple or Outlook Calendar</a></p>
+
+            <h3>Delete account</h3>
+            <form action="{{ url_for('auth.delete_account') }}" method="post">
+                <label for="confirm">Type DELETE to confirm</label>
+                <input type="text" id="confirm" name="confirm" autocomplete="off" required />
+                <button type="submit" class="danger">Delete my account</button>
+            </form>
+        </details>
     </div>
 </div>
 {% endblock %}

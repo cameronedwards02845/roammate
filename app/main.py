@@ -33,15 +33,16 @@ DESIGN DEVIATIONS that apply to this whole file:
 
 import os
 import uuid
+from datetime import datetime, timedelta, timezone
 from datetime import datetime
+from urllib.parse import quote
 
 from flask import (
     Blueprint, abort, current_app, flash, jsonify, redirect, render_template, request,
-    url_for,
+    make_response, session, url_for,
 )
 import flask_login
 
-from sqlalchemy import or_
 from werkzeug.utils import secure_filename
 
 from . import activity_types
@@ -51,7 +52,17 @@ from .activities import (
     DEFAULT_FORUM_TOPIC, FIELD_GROUPS, NOT_FOUND, ActivityService, MembershipManager,
 )
 from .activity_rules import SCHOOL_YEARS, ActivityStatusMachine, RolePolicy
-from .participation import JOINED, ParticipationService
+from .participation import JOINED, ParticipationService, joinable_by
+from .feed import FeedService
+from .images import ImageService, image_url
+from .invitations import InvitationService, token_for
+from .messaging import MessageService
+from .pagination import CursorPaginator, InvalidCursor
+from .notifications import INVITED, NotificationService, describe, record_mentions
+from .saved import SavedActivityService
+from .scheduling import CalendarFeed, CalendarService, ConflictChecker
+from .scheduling import _now as local_now
+from . import ratelimit
 
 bp = Blueprint("main", __name__)
 
@@ -59,7 +70,7 @@ ALLOWED_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 
 # FR-PE-009: the options the activity form offers, the same ones the profile
 # form offers, so an activity's allowed genders can match a profile.
-GENDER_OPTIONS = ("Woman", "Man", "Non-binary", "Prefer not to say")
+GENDER_OPTIONS = ("Woman", "Man", "Non-binary", "Other", "Prefer not to say")
 
 # The form posts model column names, so a request maps onto ActivityService
 # without renaming. Destinations and allowed genders are lists.
@@ -125,23 +136,11 @@ def _visible_activity_or_404(activity_id):
 def _save_activity_image(upload):
     """Store an activity image. Returns (key, errors).
 
-    NFR-SECU-008: the key is random rather than taken from the upload, so two
-    activities cannot overwrite each other and keys are not guessable.
+    In the database (app/images.py), not on disk: the deployment's
+    filesystem is read-only. Joins the request's transaction, so an image
+    sent with a refused form is rolled back with it (NFR-SECU-008).
     """
-    _, extension = os.path.splitext(secure_filename(upload.filename))
-    extension = extension.lower()
-    if extension not in ALLOWED_IMAGE_EXTENSIONS:
-        return None, ["Activity images must be a PNG, JPG, GIF or WEBP image."]
-
-    key = f"{uuid.uuid4().hex}{extension}"
-    directory = current_app.config.get("ACTIVITY_IMAGE_DIR") or os.path.join(
-        current_app.static_folder, "resources")
-    os.makedirs(directory, exist_ok=True)
-    upload.save(os.path.join(directory, key))
-    return key, []
-    # GAP (NFR-SECU-008): still missing the size check and the re-encode that
-    #   strips EXIF, including GPS. The design puts both in a shared
-    #   ImageService that this and auth._save_profile_pic should both call.
+    return ImageService.store(upload, flask_login.current_user)
 
 
 def _finalized(activity):
@@ -167,6 +166,42 @@ def _back(activity_id, errors, success=None):
     elif success:
         flash(success, "success")
     return redirect(url_for("main.activity", activity_id=activity_id))
+
+
+def _conflicts_for(activities):
+    """EXT-CAL-003: {activity id: what it clashes with}, for the card template."""
+    return ConflictChecker.for_user(flask_login.current_user, activities)
+
+
+# FR-AD-006: activities per page of browse.
+BROWSE_PAGE_SIZE = 24
+# The home page's "New at ..." row: one more than the widest grid fits in a
+# row (5), so the row is always full; CSS hides what wraps (activity.css).
+LATEST_ON_HOME = 6
+
+
+def _paged(query, size):
+    """FR-AD-006: the page of `query` after ?cursor=, and the URL of the next
+    one (None on the last page). The URL keeps the request's other filters."""
+    try:
+        activities, next_cursor = CursorPaginator.page(
+            query, model.Activity, request.args.get("cursor"), size)
+    except InvalidCursor:
+        abort(400)
+    next_url = None
+    if next_cursor:
+        args = request.args.to_dict()
+        args.pop("partial", None)
+        args["cursor"] = next_cursor
+        next_url = url_for(request.endpoint, **args)
+    return activities, next_url
+
+
+def _card_page(activities, next_url, conflicts):
+    """FR-AD-006: a page of cards for js/infinite_scroll.js to append."""
+    return jsonify(html=render_template("main/_card_page.html", activities=activities,
+                                        conflicts=conflicts),
+                   next=next_url)
 
 
 def _activity_fields(form, files):
@@ -244,22 +279,51 @@ def _render_form(activity, values, status=200):
     ), status
 
 
+# --- uploaded images ---------------------------------------------------------
+
+# Profile photos and activity images stored by app/images.py. Signed-in users
+# only (the default gate), with the type sniffed at upload, nosniff so a
+# browser never second-guesses it, and cached for good because a key is never
+# reused for different bytes.
+@bp.route("/media/<key>")
+@flask_login.login_required
+def media(key):
+    image = ImageService.get(key)
+    if image is None:
+        abort(404)
+    response = make_response(image.data)
+    response.mimetype = image.content_type
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Content-Disposition"] = "inline"
+    response.headers["Cache-Control"] = "private, max-age=31536000, immutable"
+    return response
+
+
 # --- FR-AD-001 home feed -----------------------------------------------------
 
 # FR-AD-001 latest OPEN activities, viewer's university only; FR-AD-004 card
-# contents (template); FR-AD-006 scroll.
-# GAP (FR-AD-006): limit(4) with no cursor. Infinite scroll needs keyset
-#   pagination on (created_at, id) per the design's CursorPaginator.
-# GAP (FR-PROF-006): activities from followed creators are not prioritized;
-#   ordering is newest-first for everyone.
+# contents (template). One row of them: browse has the rest, with infinite
+# scroll (FR-AD-006).
 @bp.route("/")
 @flask_login.login_required
 def index():
     user = flask_login.current_user
-    query = _university_scoped(
-        db.select(model.Activity).where(model.Activity.status == model.STATUS_OPEN)
-    ).order_by(model.Activity.created_at.desc()).limit(4)
-    latest_activities = db.session.execute(query).scalars().all()
+
+    # FR-PE-011: someone who opened an invite before signing up or in lands
+    # here afterwards; send them back to it.
+    pending_invite = session.pop("pending_invite", None)
+    if pending_invite:
+        return redirect(url_for("main.invite", token=pending_invite))
+
+    # One row of the newest, not yet over (as in browse, participation.
+    # joinable_by); "See everything you can join" leads to the rest.
+    latest_activities = db.session.execute(
+        _university_scoped(db.select(model.Activity))
+        .where(model.Activity.status == model.STATUS_OPEN,
+               model.Activity.end_at > local_now())
+        .order_by(model.Activity.created_at.desc(), model.Activity.id.desc())
+        .limit(LATEST_ON_HOME)
+    ).scalars().all()
 
     # The viewer's own activities that are still going ahead, soonest first.
     my_activities = db.session.execute(
@@ -270,8 +334,17 @@ def index():
         .order_by(model.Activity.start_at)
     ).scalars().all()
 
+    for_you = FeedService.for_user(user, limit=4)
+    saved_activities = SavedActivityService.for_user(user)      # FR-AD-005
+
+    conflicts = _conflicts_for(
+        [*latest_activities, *my_activities, *saved_activities,
+         *(item.activity for item in for_you)])
+
     return render_template("main/index.html", latest_activities=latest_activities,
-                           my_activities=my_activities)
+                           my_activities=my_activities,
+                           saved_activities=saved_activities,
+                           for_you=for_you, conflicts=conflicts)
 
 
 # --- FR-PROF-001 profile -----------------------------------------------------
@@ -306,11 +379,25 @@ def profile(user_id):
     upcoming_activities = [m.activity for m in memberships
                            if m.activity.end_at.replace(tzinfo=None) >= now]
 
+    follow_requests = []
     if viewer.id == user.id:
         follow_button = None  # viewing their own profile, no follow button
+        # FR-PROF-005: the owner reviews follows still waiting on them.
+        follow_requests = db.session.execute(
+            db.select(model.User)
+            .join(model.Follow, model.Follow.follower_id == model.User.id)
+            .where(model.Follow.followee_id == user.id,
+                   model.Follow.status == model.FOLLOW_PENDING)
+            .order_by(model.Follow.created_at)
+        ).scalars().all()
     else:
         follow = db.session.get(model.Follow, (viewer.id, user.id))
-        follow_button = "unfollow" if follow else "follow"
+        if follow is None:
+            follow_button = "follow"
+        elif follow.status == model.FOLLOW_PENDING:
+            follow_button = "requested"
+        else:
+            follow_button = "unfollow"
 
     # FR-PROF-005: counted here rather than with len(user.followers) so that a
     # PENDING follow on a private account is not counted as a follower, and so
@@ -325,14 +412,27 @@ def profile(user_id):
     follower_count = accepted(model.Follow.followee_id, user.id)
     following_count = accepted(model.Follow.follower_id, user.id)
 
+    preference = db.session.execute(
+        db.select(model.UserPreference).where(model.UserPreference.user_id == user.id)
+    ).scalar_one_or_none()
+
+    external_links = db.session.execute(
+        db.select(model.ExternalLink)
+        .where(model.ExternalLink.user_id == user.id)
+        .order_by(model.ExternalLink.id.asc())
+    ).scalars().all()
+
     return render_template(
         "main/profile.html",
         user=user,
         past_activities=past_activities,
         upcoming_activities=upcoming_activities,
         follow_button=follow_button,
+        follow_requests=follow_requests,
         follower_count=follower_count,
         following_count=following_count,
+        preference=preference,
+        external_links=external_links,
     )
 
 
@@ -348,8 +448,8 @@ def form():
 # FR-ACE-001 create an activity; FR-ACE-002 defaults to OPEN;
 # FR-ACE-003 creator becomes the Admin; FR-ACE-004 field validation. All four
 # are ActivityService.create's; a refused form is shown again with its input.
-# GAP (NFR-SECU-008): the image is saved before the activity is validated, so
-#   a refused form can leave an unused image behind.
+# NFR-SECU-008: an uploaded image joins create()'s transaction, so a refused
+# form rolls it back rather than leaving it behind.
 @bp.route("/activity", methods=["POST"])
 @flask_login.login_required
 def new_activity():
@@ -384,6 +484,8 @@ def edit_activity_form(activity_id):
 @flask_login.login_required
 def edit_activity(activity_id):
     user = flask_login.current_user
+    previous = ActivityService.get_visible(activity_id, user)
+    previous_image = previous.image_key if previous else None
     errors, changes = _activity_fields(request.form, request.files)
     if not errors:
         errors, result = ActivityService.update(activity_id, user, changes)
@@ -394,6 +496,11 @@ def edit_activity(activity_id):
         activity = _visible_activity_or_404(activity_id)
         values = _values_from_form(request.form, base=_values_from_activity(activity))
         return _render_form(activity, values, status=400)
+
+    # A replaced image is no longer shown anywhere.
+    if changes.get("image_key") and previous_image and previous_image != changes["image_key"]:
+        ImageService.discard(previous_image)
+        db.session.commit()
 
     if result.seats_added:
         _, promoted = ParticipationService.fill_seats(activity_id, user)
@@ -533,6 +640,17 @@ def activity(activity_id, forum_topic=None):
                 .order_by(model.Message.id.asc())
             ).scalars().all()
 
+    # EXT-CAL-003: the main event against the viewer's other plans.
+    conflicts = _conflicts_for([activity])
+
+    # EXT-CAL-001: the calendar is for members, like the board.
+    month_view = new_event = None
+    if RolePolicy.can(role, "view"):
+        month_view = CalendarService.month(activity, request.args.get("month"))
+        # A refused form comes back as query values, so nothing typed is lost.
+        new_event = {name: request.args.get(f"new_{name}", "")
+                     for name in ("title", "start", "end", "notes", "location")}
+
     return render_template(
         "main/activity.html",
         activity=activity,
@@ -550,12 +668,339 @@ def activity(activity_id, forum_topic=None):
         successors=successors,
         join_requests=join_requests,
         my_request=my_request,
+        is_saved=SavedActivityService.is_saved(activity.id, user),
         waitlist=waitlist,
         waitlist_position=waitlist_position,
         forum_topics=forum_topics,
         active_topic=active_topic,
         active_forum_messages=active_forum_messages,
+        conflicts=conflicts,
+        month_view=month_view,
+        new_event=new_event,
+        # FR-MESS-008: who the board's @ picker offers -- everyone in the
+        # activity but the viewer, as notifications.find_mentions matches them.
+        mention_names=[m.user.name for m in members
+                       if m.user_id != user.id and m.user.name],
+        # FR-MESS-008: every member, for highlighting @mentions on the board.
+        board_names=[m.user.name for m in members if m.user.name],
+        # FR-MESS-007: the poller asks for changes since this page was made,
+        # and ?edit=<id> shows the edit form where the script is not running.
+        poll_since=model.utcnow().isoformat(),
+        editing_id=request.args.get("edit", type=int),
+        # FR-PE-011: the invite panel, for the Admin and Editors.
+        **_invite_panel(activity, role),
     )
+
+
+def _invite_panel(activity, role):
+    if not InvitationService.can_manage(role) or ActivityStatusMachine.is_terminal(activity.status):
+        return {"invite_link": None, "pending_invites": [], "can_invite": False}
+    link = InvitationService.live_link(activity)
+    return {
+        "can_invite": True,
+        "invite_link": link,
+        "invite_link_url": (url_for("main.invite", token=token_for(link), _external=True)
+                            if link else None),
+        "pending_invites": InvitationService.pending(activity),
+    }
+
+
+# --- FR-PE-011 invitations ----------------------------------------------------
+
+def _invites_back(activity_id):
+    return redirect(url_for("main.activity", activity_id=activity_id, _anchor="invite"))
+
+
+# FR-PE-011 invite by email, Admin and Editors. Rate-limited per client,
+# because each address is an email this server sends (FR-AUTH-018).
+@bp.route("/activity/<activity_id>/invites", methods=["POST"])
+@flask_login.login_required
+def send_invites(activity_id):
+    if ratelimit._too_many("send_invites", limit=20, window_seconds=3600):
+        flash("You've sent a lot of invites. Please wait a while before sending more.", "error")
+        return _invites_back(activity_id)
+    errors, invited = InvitationService.invite_emails(
+        activity_id, flask_login.current_user, request.form.get("emails"))
+    if errors and NOT_FOUND in errors:
+        abort(404)
+    if errors:
+        _flash_all(errors)
+    else:
+        flash(f"Invite sent to {', '.join(invited)}.", "success")
+    return _invites_back(activity_id)
+
+
+# FR-PE-011 find people to invite by account: the invite dialog's search
+# (static/js/invite_people.js). Organizers only; name, year and photo only.
+@bp.route("/activity/<activity_id>/invites/people")
+@flask_login.login_required
+def search_people(activity_id):
+    if ratelimit._too_many("search_people", limit=120, window_seconds=600):
+        return jsonify(errors=["Too many searches. Please wait a moment."]), 429
+    errors, found = InvitationService.search_people(
+        activity_id, flask_login.current_user, request.args.get("q"))
+    if errors:
+        return jsonify(errors=errors), 404 if NOT_FOUND in errors else 403
+    return jsonify(people=[{
+        "id": person.id,
+        "name": person.name,
+        "school_year": person.school_year,
+        "photo_url": image_url(person.profile_photo),
+        "status": status,
+        "reason": reason,
+    } for person, status, reason in found])
+
+
+# FR-PE-011 invite one account, in-app. Answers JSON to the dialog, or
+# redirects back to the panel for a plain form post.
+@bp.route("/activity/<activity_id>/invites/account", methods=["POST"])
+@flask_login.login_required
+def invite_account(activity_id):
+    if ratelimit._too_many("send_invites", limit=20, window_seconds=3600):
+        message = "You've sent a lot of invites. Please wait a while before sending more."
+        if _wants_json():
+            return jsonify(errors=[message]), 429
+        flash(message, "error")
+        return _invites_back(activity_id)
+    errors, invitation = InvitationService.invite_account(
+        activity_id, flask_login.current_user, request.form.get("user_id"))
+    if errors and NOT_FOUND in errors:
+        abort(404)
+    if _wants_json():
+        return (jsonify(errors=errors), 400) if errors else \
+            (jsonify(invited=invitation.invitee.name), 201)
+    if errors:
+        _flash_all(errors)
+    else:
+        flash(f"Invite sent to {invitation.invitee.name}.", "success")
+    return _invites_back(activity_id)
+
+
+@bp.route("/activity/<activity_id>/invites/<invitation_id>/revoke", methods=["POST"])
+@flask_login.login_required
+def revoke_invite(activity_id, invitation_id):
+    errors, _ = InvitationService.revoke(activity_id, flask_login.current_user, invitation_id)
+    if errors and NOT_FOUND in errors:
+        abort(404)
+    if errors:
+        _flash_all(errors)
+    else:
+        flash("Invite cancelled.", "success")
+    return _invites_back(activity_id)
+
+
+# FR-PE-011 the shareable link: create (or replace) it, or turn it off.
+@bp.route("/activity/<activity_id>/invite_link", methods=["POST"])
+@flask_login.login_required
+def invite_link(activity_id):
+    action = request.form.get("action")
+    if action not in ("create", "disable"):
+        abort(400)
+    max_uses = request.form.get("max_uses", type=int)
+    errors, _ = InvitationService.set_link(
+        activity_id, flask_login.current_user, action, max_uses=max_uses)
+    if errors and NOT_FOUND in errors:
+        abort(404)
+    if errors:
+        _flash_all(errors)
+    else:
+        flash("Invite link ready." if action == "create" else "Invite link turned off.",
+              "success")
+    return _invites_back(activity_id)
+
+
+# FR-PE-011 the invite landing page. Public (auth.PUBLIC_ENDPOINTS), because
+# the person opening it may not have an account yet: they are sent to sign up
+# or log in with the token kept in the session, and main.index brings them
+# back here afterwards. Showing the page never uses the invite -- link
+# previews in chat apps fetch it -- only the Join button's POST does.
+@bp.route("/invite/<token>")
+def invite(token):
+    from . import auth
+
+    user = flask_login.current_user
+    if not user.is_authenticated:
+        session["pending_invite"] = token
+        if auth._clerk_session_may_exist() and auth._may_refresh():
+            return redirect(url_for("auth.refresh", next=request.path))
+        flash("You've been invited to an activity. Sign up or log in to join it.")
+        return redirect(url_for("auth.signup"))
+    if not user.email_verified or not user.profile_complete:
+        # The gate on main.index sends them through verification and the
+        # rest of sign-up first, then index returns them here.
+        session["pending_invite"] = token
+        return redirect(url_for("main.index"))
+
+    found = InvitationService.lookup(token, user)
+    activity = found.invitation.activity if found.invitation and not found.error else None
+    already_in = activity is not None and _role_in(activity, user) is not None
+    return render_template("main/invite.html", token=token, error=found.error,
+                           invitation=found.invitation if activity else None,
+                           activity=activity, already_in=already_in)
+
+
+@bp.route("/invite/<token>/accept", methods=["POST"])
+@flask_login.login_required
+def accept_invite(token):
+    errors, result = InvitationService.accept(token, flask_login.current_user)
+    if errors:
+        _flash_all(errors)
+        return redirect(url_for("main.invite", token=token))
+    activity, outcome = result
+    flash("You're in!" if outcome == JOINED
+          else "The activity is full, so you're on the waitlist.", "success")
+    return redirect(url_for("main.activity", activity_id=activity.id))
+
+# FR-PE-011 the invitee says no to a personal invite. From the
+# notifications tab (next=notifications) it goes back there.
+@bp.route("/invite/<token>/decline", methods=["POST"])
+@flask_login.login_required
+def decline_invite(token):
+    errors, _ = InvitationService.decline(token, flask_login.current_user)
+    if errors:
+        _flash_all(errors)
+        return redirect(url_for("main.invite", token=token))
+    flash("Invite declined.", "success")
+    if request.form.get("next") == "notifications":
+        return redirect(url_for("main.notifications"))
+    return redirect(url_for("main.index"))
+
+# --- EXT-CAL-001 to 003 the activity calendar --------------------------------
+
+def _wants_json():
+    return request.accept_mimetypes.best == "application/json"
+
+
+def _calendar(activity_id, **args):
+    return redirect(url_for("main.activity", activity_id=activity_id,
+                            _anchor="calendar", **args))
+
+
+# EXT-CAL-001 add a planning event, Admin and Editors; EXT-CAL-002 it then
+# appears in every member's calendar feed.
+@bp.route("/activity/<activity_id>/calendar/events", methods=["POST"])
+@flask_login.login_required
+def add_calendar_event(activity_id):
+    form = request.form
+    errors, event = CalendarService.add_event(
+        activity_id, flask_login.current_user, form.get("title"),
+        form.get("start_at"), form.get("end_at"), form.get("notes"), form.get("location"))
+    if errors and NOT_FOUND in errors:
+        abort(404)
+    # js/calendar.js asks for JSON, then re-fetches the panel in place.
+    if _wants_json():
+        if errors:
+            return jsonify(errors=errors), 400
+        return jsonify(month=event.start_at.strftime("%Y-%m")), 201
+    if errors:
+        _flash_all(errors)
+        return _calendar(activity_id, new_title=form.get("title", ""),
+                         new_start=form.get("start_at", ""), new_end=form.get("end_at", ""),
+                         new_notes=form.get("notes", ""),
+                         new_location=form.get("location", ""))
+
+    flash("Added to the calendar.", "success")
+    return _calendar(activity_id, month=event.start_at.strftime("%Y-%m"))
+
+
+@bp.route("/activity/<activity_id>/calendar/events/<event_id>/delete", methods=["POST"])
+@flask_login.login_required
+def delete_calendar_event(activity_id, event_id):
+    errors, _ = CalendarService.delete_event(activity_id, flask_login.current_user, event_id)
+    if errors and NOT_FOUND in errors:
+        abort(404)
+    if _wants_json():
+        return (jsonify(errors=errors), 400) if errors else (jsonify(ok=True), 200)
+    if errors:
+        _flash_all(errors)
+    else:
+        flash("Removed from the calendar.", "success")
+    return _calendar(activity_id)
+
+
+# EXT-CAL-001 the calendar panel on its own, for js/calendar.js: changing
+# month, or showing an event just added, swaps this in without a reload.
+# Members only, like the panel on the page (FR-MESS-004's rule).
+@bp.route("/activity/<activity_id>/calendar/panel")
+@flask_login.login_required
+def calendar_panel(activity_id):
+    activity = _visible_activity_or_404(activity_id)
+    role = _role_in(activity, flask_login.current_user)
+    if not RolePolicy.can(role, "view"):
+        abort(403)
+    return render_template(
+        "main/_calendar_panel.html",
+        activity=activity,
+        month_view=CalendarService.month(activity, request.args.get("month")),
+        new_event=None,
+        can=lambda action: RolePolicy.can(role, action),
+        terminal=ActivityStatusMachine.is_terminal(activity.status),
+    )
+
+
+# EXT-CAL-002 one activity as a download, for adding it to a calendar app
+# straight away. Planning events only for members, as on the page.
+@bp.route("/activity/<activity_id>/calendar.ics")
+@flask_login.login_required
+def activity_ics(activity_id):
+    activity = _visible_activity_or_404(activity_id)
+    member = RolePolicy.can(_role_in(activity, flask_login.current_user), "view")
+    response = make_response(CalendarFeed.for_activity(activity, include_planning=member))
+    response.mimetype = "text/calendar"
+    response.headers["Content-Disposition"] = 'attachment; filename="activity.ics"'
+    return response
+
+
+# EXT-CAL-002 the subscription feed. Public (auth.PUBLIC_ENDPOINTS), because
+# calendar apps fetch it with no session: the unguessable token is the
+# credential. A wrong or revoked token is a 404, like a missing activity.
+@bp.route("/calendar/<provider_id>/<token>.ics")
+def calendar_feed(provider_id, token):
+    user = CalendarFeed.user_for(provider_id, token)
+    if user is None:
+        abort(404)
+    response = make_response(CalendarFeed.for_user(user))
+    response.mimetype = "text/calendar"
+    response.headers["Content-Disposition"] = 'inline; filename="roammate.ics"'
+    response.headers["Cache-Control"] = "private, max-age=300"
+    return response
+
+
+@bp.route("/settings/calendar")
+@flask_login.login_required
+def calendar_settings():
+    feed_url = CalendarFeed.url(flask_login.current_user)
+    links = {}
+    if feed_url:
+        # webcal:// makes Apple Calendar and Outlook offer to subscribe;
+        # Google takes the same URL through its "add by URL" page.
+        webcal = "webcal://" + feed_url.split("://", 1)[1]
+        links = {"webcal": webcal,
+                 "google": "https://calendar.google.com/calendar/r?cid=" + quote(webcal, safe="")}
+    # Google and Outlook fetch the feed from their own servers, which cannot
+    # reach a dev server on this machine.
+    local = request.host.split(":")[0] in ("localhost", "127.0.0.1")
+    return render_template("main/calendar_settings.html", feed_url=feed_url,
+                           links=links, local=local)
+
+
+# EXT-CAL-002 turn the feed on or off, or replace its link.
+@bp.route("/settings/calendar", methods=["POST"])
+@flask_login.login_required
+def calendar_settings_post():
+    action = request.form.get("action")
+    user = flask_login.current_user
+    if action == "enable":
+        CalendarFeed.set(user, True)
+        flash("Your calendar link is ready.", "success")
+    elif action == "reset":
+        CalendarFeed.set(user, True, new_link=True)
+        flash("New link created. The old one no longer works, so re-subscribe "
+              "with this one.", "success")
+    elif action == "disable":
+        CalendarFeed.set(user, False)
+        flash("Calendar link turned off.", "success")
+    return redirect(url_for("main.calendar_settings"))
 
 
 # --- FR-PE-001 to 010 joining, requests and leaving --------------------------
@@ -625,25 +1070,60 @@ def leave_activity(activity_id):
     return _back(activity_id, errors, "You left the activity.")
 
 
+# --- FR-AD-005 saving for later ----------------------------------------------
+
+# FR-AD-005 save or unsave an activity; FR-PROF-009 another university's
+# activity is a 404, from SavedActivityService.
+@bp.route("/activity/<activity_id>/save", methods=["POST"])
+@flask_login.login_required
+def save_activity(activity_id):
+    errors, _ = SavedActivityService.save(activity_id, flask_login.current_user)
+    return _back(activity_id, errors, "Saved for later.")
+
+
+@bp.route("/activity/<activity_id>/save", methods=["DELETE"])
+@flask_login.login_required
+def delete_saved_activity(activity_id):
+    errors, _ = SavedActivityService.unsave(activity_id, flask_login.current_user)
+    if errors:
+        abort(404 if NOT_FOUND in errors else 409)
+    return "", 204
+
+
+# The form version of the DELETE above, since HTML forms cannot send DELETE.
+@bp.route("/activity/<activity_id>/unsave", methods=["POST"])
+@flask_login.login_required
+def unsave_activity(activity_id):
+    errors, _ = SavedActivityService.unsave(activity_id, flask_login.current_user)
+    return _back(activity_id, errors, "Removed from your saved activities.")
+
+
 # --- FR-MESS messaging -------------------------------------------------------
 
 # FR-MESS-002 non-empty and 500 characters or fewer; FR-MESS-004 participants
 # only; FR-MESS-003 and FR-MESS-005 topics.
-# GAP (FR-MESS-009): delivery is a redirect, so other participants only see
-#   the message after reloading. The design uses WebSocket plus Redis pub/sub.
-# GAP (FR-MESS-007, FR-MESS-008): no edit or delete with the "message deleted
-#   by author" placeholder, and no @mention parsing. Message.deleted_at,
-#   Message.edited_at and model.MessageMention exist for both.
+# FR-MESS-008 @mentions of other members are recorded and notified
+#   (notifications.record_mentions).
+# FR-MESS-007 edit and delete are MessageService's (app/messaging.py).
+# FR-MESS-009: answers JSON when asked, for the board's script.
 @bp.route("/activity/<activity_id>/message", methods=["POST"])
 @flask_login.login_required
 def new_message(activity_id):
     activity = _visible_activity_or_404(activity_id)
     user = flask_login.current_user
+    wants_json = request.accept_mimetypes.best == "application/json"
+
+    # FR-MESS-009: the board's script asks for JSON; a plain form post still
+    # gets the flash and redirect.
+    def fail(text, status, **redirect_args):
+        if wants_json:
+            return jsonify(error=text), status
+        flash(text, "error")
+        return redirect(url_for("main.activity", activity_id=activity_id, **redirect_args))
 
     # FR-MESS-004: only participants may post.
     if not RolePolicy.can(_role_in(activity, user), "post_message"):
-        flash("Only participants of this activity can post messages.", "error")
-        return redirect(url_for("main.activity", activity_id=activity_id))
+        return fail("Only participants of this activity can post messages.", 403)
 
     content = request.form.get("message-content", "").strip()
     topic_name = request.form.get("forum_topic", DEFAULT_FORUM_TOPIC).strip()
@@ -653,13 +1133,10 @@ def new_message(activity_id):
 
     # FR-MESS-002: non-empty and within the cap.
     if not content:
-        flash("Message cannot be empty", "error")
-        return redirect(url_for("main.activity", activity_id=activity_id,
-                                forum_topic=topic_name))
+        return fail("Message cannot be empty", 400, forum_topic=topic_name)
     if len(content) > model.MAX_MESSAGE_LENGTH:
-        flash(f"Messages are limited to {model.MAX_MESSAGE_LENGTH} characters.", "error")
-        return redirect(url_for("main.activity", activity_id=activity_id,
-                                forum_topic=topic_name))
+        return fail(f"Messages are limited to {model.MAX_MESSAGE_LENGTH} characters.",
+                    400, forum_topic=topic_name)
 
     # FR-MESS-005: a new topic is a row, unique per activity, so an empty
     # topic survives and messages cannot leak between topics.
@@ -670,26 +1147,146 @@ def new_message(activity_id):
     ).scalar_one_or_none()
     if topic is None:
         if not RolePolicy.can(_role_in(activity, user), "create_topic"):
-            flash("You cannot create a topic in this activity.", "error")
-            return redirect(url_for("main.activity", activity_id=activity_id))
+            return fail("You cannot create a topic in this activity.", 403)
         topic = model.ForumTopic(activity_id=activity.id, name=topic_name,
                                  created_by=user.id)
         db.session.add(topic)
         db.session.flush()
 
-    db.session.add(model.Message(topic_id=topic.id, author_id=user.id, body=content))
+    message = model.Message(topic_id=topic.id, author_id=user.id, body=content)
+    db.session.add(message)
+    # The id is assigned at insert, and the mention events need it.
+    db.session.flush()
+    record_mentions(message, activity, user)
     db.session.commit()
+
+    if wants_json:
+        return jsonify(_message_json(message)), 201
 
     return redirect(url_for("main.activity", activity_id=activity_id,
                             forum_topic=topic.name))
 
 
+def _message_json(message):
+    """FR-MESS-006 author and timestamp, as the board renders them, plus
+    FR-MESS-007's edited and deleted marks. The edit and delete URLs are
+    only sent to the author, so the board shows the controls only to them."""
+    activity_id = message.topic.activity_id
+    data = {
+        "id": message.id,
+        "author_name": message.author_name,
+        "body": message.body,
+        "created_at": message.created_at.strftime("%b %d, %I:%M %p"),
+        "edited": message.edited_at is not None,
+        "deleted": message.is_deleted,
+    }
+    if message.author_id == flask_login.current_user.id and not message.is_deleted:
+        data["edit_url"] = url_for("main.edit_message", activity_id=activity_id,
+                                   message_id=message.id)
+        data["delete_url"] = url_for("main.delete_message", activity_id=activity_id,
+                                     message_id=message.id)
+    return data
+
+
+def _message_change(activity_id, errors, message, success):
+    """The reply to an edit or delete: JSON for the board's script, otherwise
+    a flash and a return to the message's topic."""
+    if errors and NOT_FOUND in errors:
+        abort(404)
+    if request.accept_mimetypes.best == "application/json":
+        if errors:
+            return jsonify(error=errors[0]), 400
+        return jsonify(_message_json(message))
+    if errors:
+        _flash_all(errors)
+    else:
+        flash(success, "success")
+    topic = message.topic.name if message is not None else None
+    return redirect(url_for("main.activity", activity_id=activity_id, forum_topic=topic))
+
+
+# FR-MESS-007 edit your own message; it is then marked "edited".
+@bp.route("/activity/<activity_id>/messages/<int:message_id>/edit", methods=["POST"])
+@flask_login.login_required
+def edit_message(activity_id, message_id):
+    errors, message = MessageService.edit(
+        activity_id, flask_login.current_user, message_id, request.form.get("message-content"))
+    if errors:
+        message = db.session.get(model.Message, message_id)
+    return _message_change(activity_id, errors, message, "Message updated.")
+
+
+# FR-MESS-007 delete your own message, leaving "Message deleted by author".
+# The board's script asks for confirmation first (NFR-REL-002).
+@bp.route("/activity/<activity_id>/messages/<int:message_id>/delete", methods=["POST"])
+@flask_login.login_required
+def delete_message(activity_id, message_id):
+    errors, message = MessageService.delete(activity_id, flask_login.current_user, message_id)
+    if errors:
+        message = db.session.get(model.Message, message_id)
+    return _message_change(activity_id, errors, message, "Message deleted.")
+
+
+# FR-MESS-009 messages newer than "after", for the board's poller.
+# FR-MESS-004 is re-checked on every poll, so a member who leaves stops
+# receiving messages on their next request.
+@bp.route("/activity/<activity_id>/topic/<topic_id>/messages")
+@flask_login.login_required
+def poll_messages(activity_id, topic_id):
+    activity = _visible_activity_or_404(activity_id)
+    user = flask_login.current_user
+
+    if not RolePolicy.can(_role_in(activity, user), "view"):
+        return jsonify(error="Only participants can read this board."), 403
+
+    topic = db.session.execute(
+        db.select(model.ForumTopic).where(
+            model.ForumTopic.id == topic_id,
+            model.ForumTopic.activity_id == activity.id)
+    ).scalar_one_or_none()
+    if topic is None:
+        abort(404)
+
+    after = request.args.get("after", 0, type=int)
+
+    # FR-MESS-007: besides anything newer than `after`, messages the board
+    # already shows but that were edited or deleted since the last poll, so
+    # every open board catches up. `since` is the `now` this route sent last
+    # time, from the server's clock; the overlap covers a write that was
+    # still committing then, and re-sending a change is harmless.
+    changed = model.Message.id > after
+    try:
+        since = datetime.fromisoformat(request.args.get("since", ""))
+    except ValueError:
+        since = None
+    if since is not None:
+        since = (since if since.tzinfo else since.replace(tzinfo=timezone.utc)) \
+            - POLL_OVERLAP
+        changed = db.or_(changed, model.Message.edited_at > since,
+                         model.Message.deleted_at > since)
+
+    now = model.utcnow()
+    query = db.select(model.Message).where(model.Message.topic_id == topic.id, changed)
+    if request.args.get("recent") == "1":
+        # Opening a topic in place (js/messages.js): its newest 100, oldest
+        # first, rather than the first 100 it ever had.
+        newest = db.session.execute(
+            query.order_by(model.Message.id.desc()).limit(100)).scalars().all()
+        messages = list(reversed(newest))
+    else:
+        messages = db.session.execute(
+            query.order_by(model.Message.id.asc()).limit(100)).scalars().all()
+
+    return jsonify(messages=[_message_json(m) for m in messages], now=now.isoformat())
+
+
+POLL_OVERLAP = timedelta(seconds=5)
+
+
 # --- FR-PROF-005 follows -----------------------------------------------------
 
 # FR-PROF-005 follow a user. A follow on a private account is created as
-# PENDING until the owner accepts.
-# GAP (FR-PROF-005): nothing accepts a PENDING follow yet, so a follow on a
-#   private account stays PENDING for good.
+# PENDING until the owner accepts it (follow_request_accept below).
 @bp.route("/follow/<user_id>", methods=["POST"])
 @flask_login.login_required
 def follow(user_id):
@@ -752,7 +1349,7 @@ def _follow_list(user_id, count_on, list_side):
             "id": user.id,
             "name": user.name,
             "school_year": user.school_year,
-            "photo_url": url_for("static", filename="resources/" + user.profile_photo),
+            "photo_url": image_url(user.profile_photo),
             "profile_url": url_for("main.profile", user_id=user.id),
         }
         for user in users
@@ -771,7 +1368,39 @@ def user_following(user_id):
     return _follow_list(user_id, model.Follow.follower_id, model.Follow.followee_id)
 
 
-# FR-PROF-005 unfollow a user.
+# FR-PROF-005: the owner of a private account accepts or declines a PENDING
+# follow. Accepting makes it ACCEPTED; declining deletes the row, so the
+# requester can ask again later. Only the followee can do either, and only to
+# a follow that is still pending: anything else is a 404.
+def _pending_follow_or_404(follower_id):
+    follow_row = db.session.get(model.Follow, (follower_id, flask_login.current_user.id))
+    if follow_row is None or follow_row.status != model.FOLLOW_PENDING:
+        abort(404)
+    return follow_row
+
+
+@bp.route("/follow-requests/<follower_id>/accept", methods=["POST"])
+@flask_login.login_required
+def follow_request_accept(follower_id):
+    follow_row = _pending_follow_or_404(follower_id)
+    follow_row.status = model.FOLLOW_ACCEPTED
+    db.session.commit()
+    flash(f"{follow_row.follower.name} now follows you.")
+    return redirect(url_for("main.profile", user_id=flask_login.current_user.id))
+
+
+@bp.route("/follow-requests/<follower_id>/decline", methods=["POST"])
+@flask_login.login_required
+def follow_request_decline(follower_id):
+    follow_row = _pending_follow_or_404(follower_id)
+    db.session.delete(follow_row)
+    db.session.commit()
+    flash("Follow request declined.")
+    return redirect(url_for("main.profile", user_id=flask_login.current_user.id))
+
+
+# FR-PROF-005 unfollow a user, or cancel a follow request still PENDING:
+# either way the row goes.
 @bp.route("/unfollow/<user_id>", methods=["POST"])
 @flask_login.login_required
 def unfollow(user_id):
@@ -788,11 +1417,9 @@ def unfollow(user_id):
 
 # FR-AD-002 browse with filters; FR-AD-003 age eligibility computed from the
 # viewer's birthday.
-# GAP (FR-AD-002): the school-year range filter the requirement lists is not
-#   implemented, though the schema has the columns. Filters on origin and
-#   destination are not in the requirement.
-# GAP (FR-AD-006): no cursor, so this is one page rather than infinite scroll.
-#   The design uses keyset pagination on (created_at, id).
+# Filters on meeting point and destination are beyond FR-AD-002; they are
+#   kept, and belong in the SRS.
+# FR-AD-006 infinite scroll, as on the home feed (index).
 @bp.route("/browse_activities")
 @flask_login.login_required
 def browse_activities():
@@ -802,11 +1429,9 @@ def browse_activities():
     activities_query = _university_scoped(db.select(model.Activity))
 
     # FR-AD-002: "Only joinable activities should be shown" -- not full, not
-    # closed, and age-eligible for this viewer.
-    activities_query = activities_query.where(
-        model.Activity.status.in_([model.STATUS_OPEN, model.STATUS_APPROVAL_REQUIRED]),
-        model.Activity.attendee_count < model.Activity.max_attendees,
-    )
+    # closed, and nothing EligibilityChecker would refuse this viewer (age,
+    # school year, gender preference, already a member).
+    activities_query = activities_query.where(*joinable_by(user))
 
     type_id = request.args.get("type_id", type=int)
     if type_id:
@@ -816,14 +1441,16 @@ def browse_activities():
     if max_budget:
         activities_query = activities_query.where(model.Activity.budget <= max_budget)
 
-    # FR-AD-003: the filter is on the VIEWER's age, derived from their
-    # birthday. An activity qualifies when the viewer falls inside its own
-    # min_age..max_age bounds.
-    if user.age is not None:
+    # FR-AD-002 school-year range: activities limited to years inside it. An
+    # unset bound on the activity is the first or last year, so an activity
+    # open to everyone matches only the full range.
+    min_year, max_year = request.args.get("min_year"), request.args.get("max_year")
+    if min_year in SCHOOL_YEARS and SCHOOL_YEARS.index(min_year) > 0:
         activities_query = activities_query.where(
-            or_(model.Activity.min_age.is_(None), model.Activity.min_age <= user.age),
-            or_(model.Activity.max_age.is_(None), model.Activity.max_age >= user.age),
-        )
+            model.Activity.min_year.in_(SCHOOL_YEARS[SCHOOL_YEARS.index(min_year):]))
+    if max_year in SCHOOL_YEARS and SCHOOL_YEARS.index(max_year) < len(SCHOOL_YEARS) - 1:
+        activities_query = activities_query.where(
+            model.Activity.max_year.in_(SCHOOL_YEARS[:SCHOOL_YEARS.index(max_year) + 1]))
 
     start_date = request.args.get("start_date")
     if start_date:
@@ -845,9 +1472,63 @@ def browse_activities():
             model.Activity.destinations.any(
                 model.ActivityDestination.text.ilike(f"%{destination}%")))
 
-    activities = db.session.execute(
-        activities_query.order_by(model.Activity.created_at.desc())
-    ).scalars().all()
+    activities, next_url = _paged(activities_query, BROWSE_PAGE_SIZE)
 
+    # EXT-CAL-003: flag clashes with the viewer's other plans, and drop them
+    # if asked. Dropped after paging, so a page can come back short (even
+    # empty) with more after it; the cursor is the last row read, not shown.
+    conflicts = _conflicts_for(activities)
+    hide_conflicts = request.args.get("hide_conflicts") == "1"
+    if hide_conflicts:
+        activities = [a for a in activities if a.id not in conflicts]
+
+    if request.args.get("partial") == "1":
+        return _card_page(activities, next_url, conflicts)
     return render_template("main/browse_activities.html", activities=activities,
-                           activity_types=activity_types.all_types(), filters=request.args)
+                           next_url=next_url,
+                           activity_types=activity_types.all_types(), filters=request.args,
+                           school_years=SCHOOL_YEARS,
+                           conflicts=conflicts, hide_conflicts=hide_conflicts)
+
+# --- Notifications -----------------------------------------------------------
+
+# The design's notification event table, in-app half: what happened that
+# concerns the viewer, newest first. Opening the tab marks everything read;
+# what was unread on arrival stays highlighted for this one view.
+@bp.route("/notifications")
+@flask_login.login_required
+def notifications():
+    user = flask_login.current_user
+    items = NotificationService.recent(user)
+    rows = [(n, *describe(n), n.read_at is None) for n in items]
+    if any(unread for *_, unread in rows):
+        NotificationService.mark_all_read(user)
+    return render_template("main/notifications.html", rows=rows,
+                           answerable=_answerable_invites(items, user))
+
+
+def _answerable_invites(items, user):
+    """FR-PE-011: {notification id: invite token} for invite notifications
+    the viewer can still accept or decline in place."""
+    answerable = {}
+    for notification in items:
+        if notification.type != INVITED:
+            continue
+        invitation = db.session.get(model.Invitation,
+                                    (notification.payload or {}).get("invitation_id") or "")
+        if invitation is None or invitation.kind not in model.PERSONAL_INVITE_KINDS:
+            continue
+        token = token_for(invitation)
+        found = InvitationService.lookup(token, user)
+        if not found.error and _role_in(invitation.activity, user) is None:
+            answerable[notification.id] = token
+    return answerable
+
+
+# FR-PROF-006 followed users prioritized; FR-AD-001 personalized feed.
+@bp.route("/feed")
+@flask_login.login_required
+def feed():
+    items = FeedService.for_user(flask_login.current_user, limit=40)
+    conflicts = _conflicts_for([item.activity for item in items])
+    return render_template("main/feed.html", items=items, conflicts=conflicts)

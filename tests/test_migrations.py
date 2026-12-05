@@ -35,8 +35,11 @@ def test_the_migrations_apply_cleanly(migrated_app):
 
     tables = set(inspect(db.engine).get_table_names())
     assert "alembic_version" in tables
-    # The design doc's 21 tables, plus Alembic's own.
-    assert len(tables - {"alembic_version"}) == 21
+    # The design doc's 21 tables, the calendar table and the images table,
+    # plus Alembic's own.
+    assert len(tables - {"alembic_version"}) == 23
+    assert "images" in tables
+    assert "calendar_events" in tables
 
 
 def test_no_model_change_is_missing_a_migration(migrated_app):
@@ -78,12 +81,20 @@ def test_the_rls_migration_is_a_no_op_on_sqlite(migrated_app):
 
     # It applied cleanly (the fixture ran upgrade) and created no extra tables.
     tables = set(inspect(db.engine).get_table_names())
-    assert len(tables - {"alembic_version"}) == 21
+    assert len(tables - {"alembic_version"}) == 23
 
 
-def test_all_three_revisions_are_applied(migrated_app):
+def test_every_revision_is_applied(migrated_app):
     head = db.session.execute(db.text("select version_num from alembic_version")).scalar()
-    assert head == "fa7678e08668"
+    assert head == "d5f9b2a1c3e4"
+
+
+def test_one_live_invite_link_per_activity_survives_the_migration(migrated_app):
+    """FR-PE-011: the partial unique index behind "at most one live link"."""
+    from sqlalchemy import inspect
+
+    indexes = inspect(db.engine).get_indexes("invitations")
+    assert any(i["name"] == "uq_invitation_live_link" and i["unique"] for i in indexes)
 
 
 def test_migrations_downgrade_cleanly(tmp_path):

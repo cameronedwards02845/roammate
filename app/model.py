@@ -1,6 +1,8 @@
 """The PostgreSQL schema from the design doc's Data Design section.
 
-All 21 tables, with the constraints the design states. Business invariants the
+All 21 tables, with the constraints the design states, plus the calendar
+table (CalendarEvent) that app/scheduling.py adds beyond it and the uploaded
+images table (StoredImage, app/images.py). Business invariants the
 database can check are enforced here as well as in the services, so a service
 bug cannot corrupt a seat count or create a second admin (NFR-REL-005).
 
@@ -223,6 +225,15 @@ class UserPreference(db.Model):
     max_year = db.Column(db.String(40))
     interests = db.Column(db.Text)
 
+    # EXT-CAL-002 (app/scheduling.py): the private calendar feed. Off until
+    # the user turns it on. The feed URL's token is derived from the version
+    # rather than stored, so bumping the version kills every earlier URL --
+    # which is how both "reset link" and "turn off" revoke a leaked one.
+    calendar_feed_enabled = db.Column(db.Boolean, default=False, server_default=db.false(),
+                                      nullable=False)
+    calendar_feed_version = db.Column(db.Integer, default=0, server_default="0",
+                                      nullable=False)
+
     user = db.relationship("User", backref=db.backref("preference", uselist=False, passive_deletes=True))
 
 
@@ -303,6 +314,8 @@ class Activity(db.Model):
         Index("ix_activity_university_status_start", "university_id", "status", "start_at"),
         Index("ix_activity_university_type_start", "university_id", "type_id", "start_at"),
         Index("ix_activity_creator_created", "creator_id", "created_at"),
+        # FR-AD-006: CursorPaginator's order, within one university.
+        Index("ix_activity_university_created", "university_id", "created_at", "id"),
     )
 
     id = _uuid_pk()
@@ -456,6 +469,48 @@ class FinalizedField(db.Model):
         "Activity", backref=db.backref("finalized_fields", cascade="all, delete-orphan"))
 
 
+class CalendarEvent(db.Model):
+    """EXT-CAL-001: a planning event on an activity's calendar.
+
+    The activity's own start_at..end_at is the main event and is not stored
+    again here; these are the extra dates around it (a packing meetup, a
+    booking deadline). Times are wall-clock in CALENDAR_TIMEZONE, the same
+    convention as Activity.start_at.
+    """
+
+    __tablename__ = "calendar_events"
+    __table_args__ = (
+        CheckConstraint("end_at > start_at", name="ck_calendar_event_end_after_start"),
+        CheckConstraint(
+            f"notes IS NULL OR length(notes) <= {MAX_DESCRIPTION_LENGTH}",
+            name="ck_calendar_event_notes_length",
+        ),
+        Index("ix_calendar_event_activity_start", "activity_id", "start_at"),
+    )
+
+    id = _uuid_pk()
+    activity_id = db.Column(db.String(36), db.ForeignKey("activities.id", ondelete="CASCADE"),
+                            nullable=False)
+    title = db.Column(db.String(200), nullable=False)
+    notes = db.Column(db.String(MAX_DESCRIPTION_LENGTH))
+    # Where this event happens, which is often not the activity's own
+    # meeting point (a packing meetup at someone's dorm). Null means none
+    # was given; it never falls back to Activity.meeting_point.
+    location = db.Column(db.String(300))
+    start_at = db.Column(db.DateTime(timezone=True), nullable=False)
+    end_at = db.Column(db.DateTime(timezone=True), nullable=False)
+    created_by = db.Column(db.String(36),
+                           db.ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = db.Column(db.DateTime(timezone=True), default=utcnow, nullable=False)
+
+    activity = db.relationship(
+        "Activity",
+        backref=db.backref("calendar_events", order_by="CalendarEvent.start_at",
+                           cascade="all, delete-orphan"),
+    )
+    creator = db.relationship("User", foreign_keys=[created_by])
+
+
 # --- Participation (design Figure 18) ----------------------------------------
 
 class JoinRequest(db.Model):
@@ -515,10 +570,45 @@ class WaitlistEntry(db.Model):
     user = db.relationship("User")
 
 
+INVITE_EMAIL = "EMAIL"
+INVITE_LINK = "LINK"
+INVITE_ACCOUNT = "ACCOUNT"
+INVITE_KINDS = (INVITE_EMAIL, INVITE_LINK, INVITE_ACCOUNT)
+# Addressed to one person, who alone can use or decline them; single-use.
+PERSONAL_INVITE_KINDS = (INVITE_EMAIL, INVITE_ACCOUNT)
+
+
 class Invitation(db.Model):
-    """FR-PE-011. Single-use, stored only as a hash (NFR-SECU-007)."""
+    """FR-PE-011. Stored only as a hash (NFR-SECU-007).
+
+    Three kinds (app/invitations.py):
+      EMAIL    sent to one address, single-use: used_at is set on acceptance.
+      ACCOUNT  sent to one account found by name (invitee_id), in-app only;
+               single-use like EMAIL.
+      LINK     a shareable link, reusable until it expires, is revoked or
+               hits max_uses. At most one live link per activity.
+
+    The two personal kinds can be declined (declined_at) by the invitee.
+
+    DEVIATION: the design has every invitation single-use. A link pasted
+    into a group chat has to admit several people, so LINK rows count uses
+    instead.
+    """
 
     __tablename__ = "invitations"
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('" + "', '".join(INVITE_KINDS) + "')",
+            name="ck_invitation_kind",
+        ),
+        CheckConstraint("use_count >= 0", name="ck_invitation_use_count"),
+        CheckConstraint("max_uses IS NULL OR max_uses > 0", name="ck_invitation_max_uses"),
+        Index("uq_invitation_live_link", "activity_id", unique=True,
+              sqlite_where=db.text("kind = 'LINK' AND revoked_at IS NULL"),
+              postgresql_where=db.text("kind = 'LINK' AND revoked_at IS NULL")),
+        Index("ix_invitation_activity", "activity_id"),
+        Index("ix_invitation_invitee", "invitee_id"),
+    )
 
     id = _uuid_pk()
     activity_id = db.Column(db.String(36), db.ForeignKey("activities.id", ondelete="CASCADE"),
@@ -526,13 +616,23 @@ class Invitation(db.Model):
     # Nullable for the same reason as Activity.creator_id above.
     invited_by = db.Column(db.String(36),
                            db.ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    kind = db.Column(db.String(10), default=INVITE_EMAIL, server_default=INVITE_EMAIL,
+                     nullable=False)
     email = db.Column(db.String(255))
+    # ACCOUNT invites: who they are for. The invite goes with the account.
+    invitee_id = db.Column(db.String(36), db.ForeignKey("users.id", ondelete="CASCADE"))
     token_hash = db.Column(db.String(64), unique=True, nullable=False)
     expires_at = db.Column(db.DateTime(timezone=True), nullable=False)
     used_at = db.Column(db.DateTime(timezone=True))
+    use_count = db.Column(db.Integer, default=0, server_default="0", nullable=False)
+    max_uses = db.Column(db.Integer)
+    revoked_at = db.Column(db.DateTime(timezone=True))
+    declined_at = db.Column(db.DateTime(timezone=True))
+    created_at = db.Column(db.DateTime(timezone=True), default=utcnow, nullable=False)
 
     activity = db.relationship("Activity", backref="invitations")
     inviter = db.relationship("User", foreign_keys=[invited_by])
+    invitee = db.relationship("User", foreign_keys=[invitee_id])
 
 
 class SavedActivity(db.Model):
@@ -666,6 +766,34 @@ class OutboxEvent(db.Model):
     created_at = db.Column(db.DateTime(timezone=True), default=utcnow, nullable=False)
     processed_at = db.Column(db.DateTime(timezone=True))
     attempts = db.Column(db.Integer, default=0, nullable=False)
+
+
+class StoredImage(db.Model):
+    """Uploaded profile photos and activity images (app/images.py).
+
+    In the database rather than on disk because the deployment's filesystem
+    is read-only. `key` is the value User.profile_photo_key and
+    Activity.image_key hold.
+
+    No row-level security policy: an image is fetched by its key, which is
+    128 random bits and appears only on pages already scoped to the viewer's
+    university, and main.media still requires a signed-in user.
+    """
+
+    __tablename__ = "images"
+    __table_args__ = (
+        CheckConstraint("size > 0", name="ck_image_size"),
+    )
+
+    key = db.Column(db.String(64), primary_key=True)
+    content_type = db.Column(db.String(40), nullable=False)
+    data = db.Column(db.LargeBinary, nullable=False)
+    size = db.Column(db.Integer, nullable=False)
+    # Kept when the uploader is deleted, so an activity's image survives its
+    # creator; their own profile photo is removed explicitly on deletion.
+    uploaded_by = db.Column(db.String(36),
+                            db.ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = db.Column(db.DateTime(timezone=True), default=utcnow, nullable=False)
 
 
 class VerificationToken(db.Model):

@@ -69,6 +69,8 @@
     color: var(--muted, #5b6b6b);
   }
 
+  /* Lines 74-83 are original code by team member Adam Abreu*/
+
   /* The counts are buttons (they open a modal), styled as the links they
      replaced so the stats line still reads as one row of text. */
   .stat-button {
@@ -350,6 +352,9 @@
     }
   }
 
+
+  /* Following lines are original code from team member Adam Abreu */
+  
   /* ---------- FR-PROF-005: follower / following modal ---------- */
 
   .modal-overlay {

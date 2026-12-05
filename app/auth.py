@@ -5,6 +5,9 @@ here. The routes that would own them (/auth/verify-email, /auth/password-change)
 remain as the landing pages Clerk returns the user to.
 """
 
+"""File originally handwritten by Adam Abreu, but contains many overwrites and tweaks from Claude Code as a result of our Clerk integration. 
+Some revisions from Dylan Hughes as well."""
+
 import json
 import os
 import time

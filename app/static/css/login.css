@@ -17,6 +17,9 @@
    ours. Colours come from the tokens in roammate.css; the values after the
    commas are fallbacks if that file is not loaded. */
 
+
+   /* All lines below originally by Adam Abreu, some lines revised by Cameron Edwards */
+
 /* ---------- Layout: one centred column ---------- */
 
 .main-container {

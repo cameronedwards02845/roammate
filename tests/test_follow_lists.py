@@ -1,3 +1,5 @@
+"""File consists of handwritten code by team member Adam Abreu, apart from a few comments that specify functional requirements met."""
+
 """FR-PROF-005: the follower and following lists behind the profile counts.
 
 The counts were the only thing the profile exposed; the requirement's "access

@@ -1,12 +1,5 @@
-"""Functional tests for app/participation.py (issue #17).
-
-Covers FR-PE-001..010, FR-ACE-007 and the NFR-REL-005 invariants:
-after every operation, attendee_count == number of membership rows and a
-non-empty activity has exactly one ADMIN.
-
-The factories near the top mirror tests/test_model.py; `app` and `db` come from
-conftest.py. The suite runs on SQLite, where FOR UPDATE is a no-op, so these tests
-check the logic and the invariants, not the concurrent-last-seat guarantee itself.
+"""Functional tests for app/participation.py.
+School year, number of people currently signed up, etc
 """
 
 import datetime
@@ -23,12 +16,11 @@ from app.participation import (
     JOINED, WAITLISTED, ParticipationService as PS, WaitlistService,
 )
 
-# ------------------------------------------------------------------ factories
-# Same shape as the helpers in test_model.py. `app` and `db` come from conftest.py.
+# variable assignment and initialization
 OPEN = model.STATUS_OPEN
 CLOSED = model.STATUS_CLOSED
 FINALIZED = model.STATUS_FINALIZED
-FIRST_YEAR, SENIOR = "First year", "Senior"      # TODO: confirm stored school_year values
+FIRST_YEAR, SENIOR = "First year", "Senior"     
 JUNIOR = "Junior"
 WOMAN, MAN = "Woman", "Man"
 
@@ -87,7 +79,7 @@ def make_activity(db, university, make_user):
     return _make
 
 
-# ------------------------------------------------------------------ helpers
+# tests for the helper functions
 def reload(activity):
     db.session.expire_all()
     return db.session.get(model.Activity, activity.id)
@@ -136,7 +128,7 @@ def assert_invariants(activity):
     assert len(ids) == len(set(ids)), "duplicate membership rows"
 
 
-# ------------------------------------------------- FR-PE-001 / FR-PE-003 join
+# joining an open activity
 def test_join_open_activity(make_activity, make_user):
     activity, _ = make_activity()
     user = make_user()
@@ -173,7 +165,7 @@ def test_approval_required_activity_refuses_direct_join(make_activity, make_user
     assert_invariants(activity)
 
 
-# --------------------------------------------- FR-PE-004 / FR-PE-010 waitlist
+# activity waitlist
 def test_join_full_activity_goes_to_waitlist(make_activity, make_user):
     activity, _ = make_activity(max_attendees=2)
     fill_to_capacity(activity, make_user)
@@ -218,7 +210,7 @@ def test_leave_waitlist_when_not_queued(make_activity, make_user):
     assert errors
 
 
-# ------------------------------------ FR-PE-005 / FR-PE-009 eligibility rules
+# user eligiblity for an activty
 @pytest.mark.parametrize("rule, user_fields", [
     ({"min_age": 18}, {"age": 16}),
     ({"max_age": 25}, {"age": 30}),
@@ -249,7 +241,7 @@ def test_ineligible_user_is_not_waitlisted_when_full(make_activity, make_user):
     assert waitlist_ids(activity) == []
 
 
-# ----------------------------------------------------------- FR-PE-008 status
+# status of an activity
 @pytest.mark.parametrize("status", [CLOSED, FINALIZED, CANCELLED])
 def test_join_blocked_for_terminal_or_closed_status(make_activity, make_user, status):
     activity, _ = make_activity(status=status)
@@ -257,14 +249,12 @@ def test_join_blocked_for_terminal_or_closed_status(make_activity, make_user, st
 
     errors, outcome = PS.join(activity.id, user)
 
-    # Depending on visibility rules this is "not found" or an eligibility
-    # message; either way the user must not get in.
     assert errors
     assert outcome is None
     assert user.id not in member_ids(activity)
 
 
-# ------------------------------------------------------ FR-PE-002 join requests
+# requesting to join an activity
 def test_request_then_approve_adds_member(make_activity, make_user):
     activity, admin = make_activity(status=APPROVAL_REQUIRED)
     user = make_user()
@@ -340,7 +330,6 @@ def test_eligibility_is_rechecked_at_approval(make_activity, make_user):
     user = make_user()
     _, req = PS.request_to_join(activity.id, user)
 
-    # The activity fills up while the request waits.
     fill_to_capacity(activity, make_user)
 
     errors, _ = PS.decide_request(activity.id, admin, req.id, approve=True)
@@ -382,7 +371,7 @@ def test_withdraw_without_pending_request(make_activity, make_user):
     assert errors
 
 
-# --------------------------------------------- FR-PE-006 / FR-PE-010 leaving
+# leaving an activity
 def test_regular_member_leaves(make_activity, make_user):
     activity, admin = make_activity()
     user = make_user()
@@ -427,7 +416,7 @@ def test_promotion_skips_ineligible_entry_but_keeps_its_place(make_activity, mak
     member = make_user()
     add_member(activity, member)
     too_young, eligible = make_user(age=16), make_user(age=20)
-    enqueue(activity, too_young, minutes=1)    # earlier, but no longer eligible
+    enqueue(activity, too_young, minutes=1)    
     enqueue(activity, eligible, minutes=2)
     activity = reload(activity)
     activity.min_age = 18
@@ -457,7 +446,7 @@ def test_fill_seats_after_capacity_increase(make_activity, make_user):
     assert_invariants(activity)
 
 
-# ----------------------------------------------------------- FR-ACE-007 Admin
+# Admin role
 def test_admin_leaving_must_name_successor(make_activity, make_user):
     activity, admin = make_activity()
     other = make_user()
@@ -467,7 +456,7 @@ def test_admin_leaving_must_name_successor(make_activity, make_user):
 
     assert errors
     assert result is None
-    assert member_ids(activity) == {admin.id, other.id}   # rolled back
+    assert member_ids(activity) == {admin.id, other.id}   
     assert_invariants(activity)
 
 
@@ -497,7 +486,7 @@ def test_admin_leaves_with_successor(make_activity, make_user):
     assert_invariants(activity)
 
 
-# --------------------------------------------------------- FR-PE-006 last one
+# activity with no members gets canceled
 def test_last_member_leaving_cancels_activity(make_activity):
     activity, admin = make_activity()
 
@@ -511,7 +500,7 @@ def test_last_member_leaving_cancels_activity(make_activity):
     assert_invariants(activity)
 
 
-# ------------------------------------------------------------- remove_member
+# removing a member
 def test_admin_removes_member_and_waitlist_fills(make_activity, make_user):
     activity, admin = make_activity(max_attendees=2)
     victim, waiting = make_user(), make_user()
@@ -557,7 +546,7 @@ def test_remove_non_member(make_activity, make_user):
     assert errors
 
 
-# ------------------------------------------------- FR-AUTH-017 account deletion
+# deleting a user's account
 def test_leave_all_hands_over_admin_and_cancels_empty_activities(make_activity, make_user):
     user = make_user()
     shared, _ = make_activity(admin=user)
@@ -566,7 +555,7 @@ def test_leave_all_hands_over_admin_and_cancels_empty_activities(make_activity, 
     solo, _ = make_activity(admin=user)
 
     errors = PS.leave_all(user)
-    db.session.commit()   # AccountDeletionService does this in production
+    db.session.commit()   
 
     assert errors == []
     shared_after = reload(shared)
@@ -575,13 +564,11 @@ def test_leave_all_hands_over_admin_and_cancels_empty_activities(make_activity, 
     assert_invariants(shared)
     assert_invariants(solo)
 
-
-# -------------------------------------------------------------- unit: promote
 def test_promote_drops_entries_for_existing_members(make_activity, make_user):
     activity, _ = make_activity(max_attendees=3)
     user = make_user()
     add_member(activity, user)
-    enqueue(activity, user, minutes=1)   # stale entry for someone already in
+    enqueue(activity, user, minutes=1)   
 
     WaitlistService.promote(reload(activity))
     db.session.commit()

@@ -11,9 +11,7 @@ from app.activity_rules import (
 )
 
 
-# ---------------------------------------------------------------
-# Fixtures and factories
-# ---------------------------------------------------------------
+# fixtures
 
 @pytest.fixture
 def university(db):
@@ -97,10 +95,7 @@ def get_audit_logs(activity, action=None):
     return db.session.execute(query).scalars().all()
 
 
-# ---------------------------------------------------------------
-# FR-ACE-001 to 004: Activity creation and validation
-# ---------------------------------------------------------------
-
+# activity creation and validation
 def test_create_activity(make_user, valid_fields):
     creator = make_user()
 
@@ -155,10 +150,7 @@ def test_invalid_activity_creation_is_rejected(
     assert errors
     assert activity is None
 
-
-# ---------------------------------------------------------------
-# FR-ACE-005: Editing permissions
-# ---------------------------------------------------------------
+# editing user permissions
 
 def test_admin_can_edit_activity(make_activity):
     activity, admin = make_activity()
@@ -243,9 +235,7 @@ def test_decreasing_capacity_below_attendance_is_rejected(
     assert activity.max_attendees == 5
 
 
-# ---------------------------------------------------------------
-# FR-ACE-008: Finalized fields
-# ---------------------------------------------------------------
+# finalized fields
 
 def test_admin_can_finalize_activity_field(make_activity):
     activity, admin = make_activity()
@@ -289,9 +279,7 @@ def test_invalid_field_cannot_be_finalized(make_activity):
     assert result is None
 
 
-# ---------------------------------------------------------------
-# FR-ACE-009: Status changes
-# ---------------------------------------------------------------
+# activity status changes
 
 def test_admin_can_close_activity(make_activity):
     activity, admin = make_activity()
@@ -356,10 +344,7 @@ def test_finalized_activity_cannot_change_status(make_activity):
     assert activity.status == FINALIZED
 
 
-# ---------------------------------------------------------------
-# FR-ACE-006 / FR-ACE-007: Editor and Admin management
-# ---------------------------------------------------------------
-
+# activity editor and admin management
 def test_admin_can_grant_and_revoke_editor(make_activity, make_user):
     activity, admin = make_activity()
     member = make_user()
@@ -444,10 +429,7 @@ def test_admin_cannot_transfer_role_to_non_member(make_activity, make_user):
     assert roles[admin.id] == ADMIN
 
 
-# ---------------------------------------------------------------
-# NFR-SECU-012: Audit logging
-# ---------------------------------------------------------------
-
+# audit logging
 def test_status_change_creates_audit_log(make_activity):
     activity, admin = make_activity()
 

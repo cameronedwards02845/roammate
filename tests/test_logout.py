@@ -1,18 +1,4 @@
-"""FR-AUTH-009: logging out must actually sign the browser out.
-
-The bug these cover: SessionManager.end() revoked the session at Clerk and
-cleared our own cookie, but nothing removed Clerk's __session cookie. The
-adapter verifies that JWT against Clerk's JWKS -- a local cryptographic check
-that cannot see a revoked session -- so the token kept authenticating for the
-rest of its minute-long life. The redirect to /auth/login then found a
-signed-in user and sent them back to the dashboard, so logging out appeared to
-do nothing, and only "worked" when the token happened to expire first.
-
-The existing suite could not catch it: conftest stubs `authenticate` to
-return a payload while a flag is set, and logout never changed that flag. So
-these tests keep the stub signed in on purpose -- that is the real situation,
-a browser still holding a valid token -- and assert that logout de-authorises
-it anyway.
+"""FR-AUTH-009: logging out signs the browser out
 """
 
 import flask_login

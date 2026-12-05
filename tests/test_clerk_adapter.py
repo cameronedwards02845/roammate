@@ -1,9 +1,7 @@
 """Contract tests for the real Clerk adapter.
 
 tests/test_auth.py stubs ClerkAdapter so the flows can be tested without
-credentials -- which means nothing there would notice if the SDK's surface
-moved underneath us. These tests exercise the adapter itself against a fake
-client, and assert the SDK symbols we call actually exist.
+credentials
 """
 
 import inspect

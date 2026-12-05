@@ -1,8 +1,6 @@
 """Tests for the instance-settings checker.
 
-The settings themselves live in Clerk, not in this repo, so what is testable
-is that check_settings() reads a `clerk config pull` payload correctly and
-fails loudly when a requirement is not met.
+
 """
 
 import copy

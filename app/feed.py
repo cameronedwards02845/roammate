@@ -8,8 +8,10 @@ main.index.
 Read-only, so none of the (errors, result) or commit conventions of
 activities.py apply: for_user() returns a ranked list and never writes.
 
-RANKING. Every candidate gets a score from two families of signals, and
-each signal that fires adds a human-readable reason for the card.
+RANKING. Every candidate gets a score from two families of signals. Each
+signal that fires also adds a human-readable reason for the card, except
+time of day: it matches too often to be worth showing, so it only nudges
+the score.
 
   Social (who you follow, ACCEPTED follows only):
     created by someone you follow             +3.0
@@ -73,6 +75,7 @@ class FeedService:
 
     @staticmethod
     def _followee_names(user):
+        """Accepted followees as {id: name}."""
         rows = db.session.execute(
             db.select(model.User)
             .join(model.Follow, model.Follow.followee_id == model.User.id)
@@ -93,6 +96,7 @@ class FeedService:
 
     @staticmethod
     def _candidates(user, now):
+        """Activities the user could join right now; see "Candidates" above."""
         query = (
             db.select(model.Activity)
             .where(
@@ -108,6 +112,8 @@ class FeedService:
                      selectinload(model.Activity.destinations))
         )
         activities = db.session.execute(query).scalars().all()
+        # _eligibility returns a list of reasons the user can't join; 
+        # an empty list means eligible.
         return [a for a in activities if not _eligibility(a, user)]
 
     @staticmethod
@@ -145,6 +151,7 @@ class FeedService:
                     reasons.append(f"You like {activity.activity_type.name.lower()}")
                 bucket = _time_of_day(activity.start_at)
                 if bucket in time_counts:
+                    # Score only, no reason: see RANKING in the module docstring.
                     score += SAME_TIME_OF_DAY * time_counts[bucket] / len(history)
                 if _places(activity) & past_places:
                     score += SAME_PLACE

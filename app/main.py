@@ -1274,6 +1274,7 @@ def poll_messages(activity_id, topic_id):
             query.order_by(model.Message.id.desc()).limit(100)).scalars().all()
         messages = list(reversed(newest))
     else:
+        # A busy board catches up over several polls, since `after` advances.
         messages = db.session.execute(
             query.order_by(model.Message.id.asc()).limit(100)).scalars().all()
 

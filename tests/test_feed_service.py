@@ -17,12 +17,12 @@ from app.feed import FeedService
 
 from .conftest import years_ago
 
-NOW = datetime.datetime(2026, 11, 1, 12)
+NOW = datetime.datetime(2030, 11, 1, 12)
 _ids = itertools.count(1)
 
 
 def at(day, hour=18):
-    return datetime.datetime(2026, 12, day, hour)
+    return datetime.datetime(2030, 12, day, hour)
 
 
 @pytest.fixture
@@ -113,7 +113,7 @@ def test_excludes_own_full_past_closed_and_other_university(
     shown = make_activity()
     make_activity(creator=viewer)                                   # own
     full = make_activity(max_attendees=1)                           # full
-    make_activity(start_at=datetime.datetime(2026, 10, 1, 18))      # past
+    make_activity(start_at=datetime.datetime(2030, 10, 1, 18))      # past
     make_activity(status=model.STATUS_CLOSED)                       # closed
     other_uni = db.session.execute(
         db.select(model.University).where(
